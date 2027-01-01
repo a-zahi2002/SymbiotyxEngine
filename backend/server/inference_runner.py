@@ -17,6 +17,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+from collections import deque
 from typing import Callable
 
 if sys.platform == "win32":
@@ -147,6 +148,10 @@ def run_inference(
         "hand_y": 0.5,
         "hand_z": 0.0,
         "has_hand": False,
+        "is_drawing": False,
+        "draw_x": 0.5,
+        "draw_y": 0.5,
+        "rune_progress": 0.0,
     }
 
     def on_spell_cast(payload: dict) -> None:
@@ -166,13 +171,19 @@ def run_inference(
             "hand_y": shared["hand_y"],
             "hand_z": shared["hand_z"],
             "has_hand": shared["has_hand"],
+            "is_drawing": False,
+            "draw_x": shared["draw_x"],
+            "draw_y": shared["draw_y"],
+            "rune_progress": 0.0,
         }
         emit(unity_payload)
-        print(f"[SPELL] Cast -> {unity_payload['spell']} (intensity={unity_payload['intensity']:.2f})")
+        print(f"[SPELL] Cast -> {unity_payload['spell']} (intensity={unity_payload['intensity']:.2f}, rune={unity_payload['rune']})")
 
     event_bus.subscribe("spell_cast", on_spell_cast)
 
     drawing_trajectory: list[tuple[float, float]] = []
+    rolling_motion_buf: deque[dict] = deque(maxlen=20)
+    last_midair_dynamic_time = 0.0
     is_drawing = False
     idle_frames = 0
     max_idle_frames = 15
@@ -240,6 +251,7 @@ def run_inference(
                     "wrist_absolute": primary_hand["wrist_absolute"],
                 }
                 buffer.add_frame(frame_record)
+                rolling_motion_buf.append(frame_record)
                 idle_frames = 0
                 total_frames += 1
 
@@ -257,6 +269,7 @@ def run_inference(
                     if not is_drawing:
                         is_drawing = True
                         drawing_trajectory = []
+                        rolling_motion_buf.clear()
                         print(f"[RUNE] Drawing seal with {h_label} hand...")
 
                     idx_lm = next((lm for lm in primary_hand["landmarks"] if lm["id"] == 8), None)
@@ -264,18 +277,43 @@ def run_inference(
                         abs_x = idx_lm["x"] + primary_hand["wrist_absolute"]["x"]
                         abs_y = idx_lm["y"] + primary_hand["wrist_absolute"]["y"]
                         drawing_trajectory.append((abs_x, abs_y))
+                        shared["is_drawing"] = True
+                        shared["draw_x"] = round(abs_x, 4)
+                        shared["draw_y"] = round(abs_y, 4)
+                        shared["rune_progress"] = round(min(1.0, len(drawing_trajectory) / 24.0), 3)
                 else:
                     if is_drawing:
                         is_drawing = False
+                        shared["is_drawing"] = False
+                        shared["rune_progress"] = 0.0
                         if len(drawing_trajectory) >= 12:
                             rune_res = rune_recognizer.recognize(drawing_trajectory)
-                            if rune_res["confidence"] > 0.75:
+                            if rune_res["confidence"] > 0.72:
+                                print(f"[RUNE] Recognized {rune_res['rune']} (conf={rune_res['confidence']:.2f})")
                                 event_bus.publish(
                                     "rune_detected",
                                     rune=rune_res["rune"],
                                     confidence=rune_res["confidence"],
                                 )
                         drawing_trajectory = []
+
+                # Continuous mid-air sliding-window dynamic gesture detection (no need to leave frame!)
+                if (
+                    not is_drawing
+                    and len(rolling_motion_buf) >= 14
+                    and total_frames % 4 == 0
+                    and (timestamp - last_midair_dynamic_time) >= 1.1
+                ):
+                    motion_res = dynamic_engine.recognize(list(rolling_motion_buf))
+                    if motion_res["motion"] != "unknown" and motion_res["confidence"] >= 0.82:
+                        print(f"[MID-AIR] Dynamic Gesture: {motion_res['motion']} (conf={motion_res['confidence']:.2f})")
+                        event_bus.publish(
+                            "dynamic_gesture_detected",
+                            motion=motion_res["motion"],
+                            confidence=motion_res["confidence"],
+                        )
+                        rolling_motion_buf.clear()
+                        last_midair_dynamic_time = timestamp
 
                 # Dual-hand mudras
                 if len(hand_data_list) >= 2:
@@ -301,8 +339,8 @@ def run_inference(
                         p2 = (int(drawing_trajectory[i][0] * fw), int(drawing_trajectory[i][1] * fh))
                         cv2.line(frame, p1, p2, (0, 215, 255), 3, cv2.LINE_AA)
 
-                # Stream live tracking payload to Unity every 2nd frame (~15 Hz, smooth with Unity Lerp)
-                if total_frames % 2 == 0:
+                # Stream live tracking payload (every frame when drawing runes for silky 3D brush, else every 2nd frame)
+                if is_drawing or total_frames % 2 == 0:
                     live_payload = {
                         "command": "tracking",
                         "intensity": round(live_intensity, 4),
@@ -319,6 +357,10 @@ def run_inference(
                         "hand_y": shared["hand_y"],
                         "hand_z": shared["hand_z"],
                         "has_hand": True,
+                        "is_drawing": shared["is_drawing"],
+                        "draw_x": shared["draw_x"],
+                        "draw_y": shared["draw_y"],
+                        "rune_progress": shared["rune_progress"],
                     }
                     emit(live_payload)
 
@@ -332,19 +374,22 @@ def run_inference(
                     cv2.putText(frame, hud2, (10, fh - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1, cv2.LINE_AA)
             else:
                 shared["has_hand"] = False
+                shared["is_drawing"] = False
+                shared["rune_progress"] = 0.0
                 idle_frames += 1
 
                 if is_drawing:
                     is_drawing = False
                     if len(drawing_trajectory) >= 12:
                         rune_res = rune_recognizer.recognize(drawing_trajectory)
-                        if rune_res["confidence"] > 0.75:
+                        if rune_res["confidence"] > 0.72:
                             event_bus.publish(
                                 "rune_detected",
                                 rune=rune_res["rune"],
                                 confidence=rune_res["confidence"],
                             )
                     drawing_trajectory = []
+                rolling_motion_buf.clear()
 
             # Completed dynamic gesture sequence
             if idle_frames > max_idle_frames and len(buffer) > 8:

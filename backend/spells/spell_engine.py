@@ -236,9 +236,11 @@ class SpellEngine:
                 if rune in rune_spell_map:
                     self.active_spell = rune_spell_map[rune]
                     self.active_rune = rune
-                    self.qi_level = SPELLS[self.active_spell]["qi_requirement"] * 0.8
+                    self.qi_level = SPELLS[self.active_spell]["qi_requirement"]
                     self.change_state(STATE_GATHERING_QI)
                     self.change_state(STATE_CHARGING)
+                    # Direct air-drawn seal from IDLE immediately unleashes the rune's signature spell
+                    self.trigger_cast()
             else:
                 self.active_rune = rune
                 # Boost Qi level

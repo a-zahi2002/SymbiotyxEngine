@@ -143,6 +143,10 @@ async def send_command(
     hand_y: float = 0.5,
     hand_z: float = 0.0,
     has_hand: bool = False,
+    is_drawing: bool = False,
+    draw_x: float = 0.5,
+    draw_y: float = 0.5,
+    rune_progress: float = 0.0,
 ):
     payload = {
         "command": command,
@@ -160,6 +164,10 @@ async def send_command(
         "hand_y": round(hand_y, 4),
         "hand_z": round(hand_z, 4),
         "has_hand": has_hand,
+        "is_drawing": is_drawing,
+        "draw_x": round(draw_x, 4),
+        "draw_y": round(draw_y, 4),
+        "rune_progress": round(rune_progress, 3),
     }
     await manager.broadcast(payload)
     return JSONResponse(content={"status": "sent", "clients": manager.client_count, "payload": payload})
