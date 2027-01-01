@@ -4,13 +4,13 @@ using UnityEngine.InputSystem;
 #endif
 
 /// <summary>
-/// Lightweight, zero-asset runtime HUD overlay for SymbiotixEngine AetherUI.
-/// Displays connection state, current mudra, Qi energy bar, active/cast spell, and FPS.
-/// Press [H] to toggle HUD visibility.
+/// Lightweight, zero-asset runtime HUD + Spell Grimoire overlay for SymbiotixEngine AetherUI.
+/// Press [H] to toggle HUD, [G] to toggle the Cultivation Spell Grimoire.
 /// </summary>
 public class CultivationHUD : MonoBehaviour
 {
     public bool showHUD = true;
+    public bool showGrimoire = true;
 
     private CommandReceiver receiver;
     private string currentMudra = "UNKNOWN";
@@ -18,13 +18,16 @@ public class CultivationHUD : MonoBehaviour
     private string activeSpell = "NONE";
     private string lastCastSpell = "NONE";
     private string activeRune = "NONE";
+    private bool isDrawing = false;
     private float qiLevel = 0f;
     private float intensity = 0f;
     private float fps = 60f;
 
     private GUIStyle panelStyle;
     private GUIStyle titleStyle;
+    private GUIStyle headerStyle;
     private GUIStyle labelStyle;
+    private GUIStyle smallStyle;
     private GUIStyle barBgStyle;
     private GUIStyle barFillStyle;
     private Texture2D darkTex;
@@ -45,6 +48,7 @@ public class CultivationHUD : MonoBehaviour
         if (!string.IsNullOrEmpty(cmd.active_spell)) activeSpell = cmd.active_spell;
         if (!string.IsNullOrEmpty(cmd.rune)) activeRune = cmd.rune;
         if (!string.IsNullOrEmpty(cmd.spell) && cmd.spell != "NONE") lastCastSpell = cmd.spell;
+        isDrawing = cmd.is_drawing;
         qiLevel = cmd.qi_level;
         intensity = cmd.intensity;
     }
@@ -56,31 +60,29 @@ public class CultivationHUD : MonoBehaviour
             fps = Mathf.Lerp(fps, 1f / Time.unscaledDeltaTime, 0.1f);
         }
 
-        bool togglePressed = false;
+        bool toggleHud = false;
+        bool toggleGrimoire = false;
 #if ENABLE_INPUT_SYSTEM
-        if (Keyboard.current != null && Keyboard.current.hKey.wasPressedThisFrame)
+        if (Keyboard.current != null)
         {
-            togglePressed = true;
+            if (Keyboard.current.hKey.wasPressedThisFrame) toggleHud = true;
+            if (Keyboard.current.gKey.wasPressedThisFrame) toggleGrimoire = true;
         }
 #elif ENABLE_LEGACY_INPUT_MANAGER
-        if (Input.GetKeyDown(KeyCode.H))
-        {
-            togglePressed = true;
-        }
+        if (Input.GetKeyDown(KeyCode.H)) toggleHud = true;
+        if (Input.GetKeyDown(KeyCode.G)) toggleGrimoire = true;
 #endif
-        if (togglePressed)
-        {
-            showHUD = !showHUD;
-        }
+        if (toggleHud) showHUD = !showHUD;
+        if (toggleGrimoire) showGrimoire = !showGrimoire;
     }
 
     private void InitStyles()
     {
         if (stylesInitialized) return;
 
-        darkTex = MakeTex(new Color(0.06f, 0.07f, 0.12f, 0.78f));
-        barBgTex = MakeTex(new Color(0.18f, 0.20f, 0.28f, 0.9f));
-        barFillTex = MakeTex(new Color(0.20f, 0.85f, 0.75f, 0.95f));
+        darkTex = MakeTex(new Color(0.05f, 0.06f, 0.12f, 0.80f));
+        barBgTex = MakeTex(new Color(0.16f, 0.18f, 0.28f, 0.92f));
+        barFillTex = MakeTex(new Color(0.22f, 0.88f, 0.78f, 0.95f));
 
         panelStyle = new GUIStyle(GUI.skin.box);
         panelStyle.normal.background = darkTex;
@@ -89,11 +91,20 @@ public class CultivationHUD : MonoBehaviour
         titleStyle = new GUIStyle(GUI.skin.label);
         titleStyle.fontSize = 15;
         titleStyle.fontStyle = FontStyle.Bold;
-        titleStyle.normal.textColor = new Color(1f, 0.84f, 0.3f, 1f);
+        titleStyle.normal.textColor = new Color(1f, 0.84f, 0.30f, 1f);
+
+        headerStyle = new GUIStyle(GUI.skin.label);
+        headerStyle.fontSize = 12;
+        headerStyle.fontStyle = FontStyle.Bold;
+        headerStyle.normal.textColor = new Color(0.35f, 0.92f, 1f, 1f);
 
         labelStyle = new GUIStyle(GUI.skin.label);
         labelStyle.fontSize = 13;
         labelStyle.normal.textColor = Color.white;
+
+        smallStyle = new GUIStyle(GUI.skin.label);
+        smallStyle.fontSize = 11;
+        smallStyle.normal.textColor = new Color(0.86f, 0.88f, 0.95f, 1f);
 
         barBgStyle = new GUIStyle(GUI.skin.box);
         barBgStyle.normal.background = barBgTex;
@@ -121,29 +132,43 @@ public class CultivationHUD : MonoBehaviour
 
     private void OnGUI()
     {
-        if (!showHUD) return;
         InitStyles();
 
+        if (showHUD)
+        {
+            DrawStatusPanel();
+        }
+        if (showGrimoire)
+        {
+            DrawGrimoirePanel();
+        }
+    }
+
+    private void DrawStatusPanel()
+    {
         bool connected = receiver != null && receiver.IsConnected;
-        Rect panelRect = new Rect(16, 16, 290, 198);
+        int hits = (CultivationArenaBuilder.Instance != null && CultivationArenaBuilder.Instance.SpiritCore != null)
+            ? CultivationArenaBuilder.Instance.SpiritCore.TotalHits
+            : 0;
+
+        Rect panelRect = new Rect(16, 16, 305, 224);
         GUI.Box(panelRect, GUIContent.none, panelStyle);
 
         GUILayout.BeginArea(new Rect(panelRect.x + 12, panelRect.y + 8, panelRect.width - 24, panelRect.height - 16));
-        GUILayout.Label("SYMBIOTIX ENGINE  |  AetherUI", titleStyle);
+        GUILayout.Label("SYMBIOTIX  |  DONGHUA ARENA", titleStyle);
 
-        Color prevColor = GUI.color;
+        Color prev = GUI.color;
         GUI.color = connected ? new Color(0.3f, 1f, 0.5f) : new Color(1f, 0.65f, 0.2f);
         GUILayout.Label($"Status: {(connected ? "CONNECTED" : "WAITING FOR BACKEND...")}   ({fps:0} FPS)", labelStyle);
-        GUI.color = prevColor;
+        GUI.color = prev;
 
-        GUILayout.Label($"Mudra : {currentMudra}", labelStyle);
+        GUILayout.Label($"Mudra : {currentMudra}" + (isDrawing ? "  [DRAWING SEAL]" : ""), labelStyle);
         GUILayout.Label($"State : {currentState}   |   Rune: {activeRune}", labelStyle);
-        GUILayout.Label($"Focus : {activeSpell}   |   Last Cast: {lastCastSpell}", labelStyle);
-        GUILayout.Label($"Qi    : {qiLevel:0.0}   |   Intensity: {intensity:0.00}", labelStyle);
+        GUILayout.Label($"Focus : {activeSpell}   |   Cast: {lastCastSpell}", labelStyle);
+        GUILayout.Label($"Qi    : {qiLevel:0.0}   |   Core Hits: {hits}", labelStyle);
 
-        // Qi Progress Bar
         GUILayout.Space(4);
-        Rect barRect = GUILayoutUtility.GetRect(250, 12);
+        Rect barRect = GUILayoutUtility.GetRect(265, 12);
         GUI.Box(barRect, GUIContent.none, barBgStyle);
         float fillFrac = Mathf.Clamp01(qiLevel / 40f);
         if (fillFrac > 0.01f)
@@ -151,7 +176,41 @@ public class CultivationHUD : MonoBehaviour
             GUI.Box(new Rect(barRect.x, barRect.y, barRect.width * fillFrac, barRect.height), GUIContent.none, barFillStyle);
         }
 
-        GUILayout.Label("Press [H] to hide HUD", labelStyle);
+        GUILayout.Space(4);
+        GUILayout.Label("[H] Hide HUD   |   [G] Toggle Grimoire", smallStyle);
+        GUILayout.EndArea();
+    }
+
+    private void DrawGrimoirePanel()
+    {
+        float w = 315f;
+        float h = 365f;
+        Rect rect = new Rect(Screen.width - w - 16f, 16f, w, h);
+        GUI.Box(rect, GUIContent.none, panelStyle);
+
+        GUILayout.BeginArea(new Rect(rect.x + 12, rect.y + 8, rect.width - 24, rect.height - 16));
+        GUILayout.Label("CULTIVATION SPELL GRIMOIRE", titleStyle);
+
+        GUILayout.Label("1. AIR-DRAWN SEALS (Point / Pinch)", headerStyle);
+        GUILayout.Label("  Circle   -> Fire Lotus (FIREBALL)", smallStyle);
+        GUILayout.Label("  Triangle -> Azure Bagua Shield", smallStyle);
+        GUILayout.Label("  Star     -> Nine-Heavens Lightning", smallStyle);
+        GUILayout.Label("  Square   -> Grand Sealing Array", smallStyle);
+        GUILayout.Label("  Spiral   -> Azure Spirit Dragon", smallStyle);
+        GUILayout.Label("  Z-Seal   -> Flying Sword Qi Slash", smallStyle);
+
+        GUILayout.Space(4);
+        GUILayout.Label("2. MID-AIR MOTIONS (No need to hide hand)", headerStyle);
+        GUILayout.Label("  Swipe L/R -> Shield / Sword Slash", smallStyle);
+        GUILayout.Label("  Swipe U/D -> Earthquake / Lightning", smallStyle);
+        GUILayout.Label("  Rotate CW -> Emperor Golden Aura", smallStyle);
+        GUILayout.Label("  Zoom In/Out -> Jade Heal / Dragon", smallStyle);
+
+        GUILayout.Space(4);
+        GUILayout.Label("3. DUAL-HAND & COMBO ARTS", headerStyle);
+        GUILayout.Label("  2x Palm / 2x Fist -> Barrier / Quake", smallStyle);
+        GUILayout.Label("  Fist -> Palm -> Pinch : Fireball", smallStyle);
+        GUILayout.Label("  Lotus -> Tiger Seal   : Jade Heal", smallStyle);
         GUILayout.EndArea();
     }
 }

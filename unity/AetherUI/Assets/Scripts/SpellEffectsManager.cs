@@ -50,42 +50,98 @@ public class SpellEffectsManager : MonoBehaviour
         materialCache.Clear();
     }
 
+    private Vector3 GetTargetDirection(Vector3 origin)
+    {
+        if (CultivationArenaBuilder.Instance != null && CultivationArenaBuilder.Instance.SpiritCore != null)
+        {
+            Vector3 toTarget = CultivationArenaBuilder.Instance.SpiritCore.transform.position - origin;
+            if (toTarget.sqrMagnitude > 0.01f) return toTarget.normalized;
+        }
+        return Vector3.forward;
+    }
+
+    private Vector3 GetTargetPosition(Vector3 fallback)
+    {
+        if (CultivationArenaBuilder.Instance != null && CultivationArenaBuilder.Instance.SpiritCore != null)
+        {
+            return CultivationArenaBuilder.Instance.SpiritCore.transform.position;
+        }
+        return fallback;
+    }
+
+    private void NotifyCoreHit(string spellName, Color col, float intensity)
+    {
+        if (CultivationArenaBuilder.Instance != null && CultivationArenaBuilder.Instance.SpiritCore != null)
+        {
+            CultivationArenaBuilder.Instance.SpiritCore.OnSpellHit(spellName, col, intensity);
+        }
+    }
+
     /// <summary>
     /// Entry point to cast a spell in Unity.
     /// </summary>
     public void CastSpell(string spellName, Vector3 origin, float intensity)
     {
-        Debug.Log($"✨ [SpellEffectsManager] Casting Spell: {spellName} | Intensity: {intensity:F2}");
-        
-        switch (spellName.ToUpper())
+        Debug.Log($"[SpellEffectsManager] Casting Donghua Spell: {spellName} | Intensity: {intensity:F2}");
+
+        string upper = spellName.ToUpper();
+        switch (upper)
         {
             case "FIREBALL":
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(origin, Quaternion.identity, fireColor, 1.8f, 1.1f);
                 SpawnFireball(origin, intensity);
                 break;
             case "SHIELD":
             case "BARRIER":
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(origin + Vector3.forward * 1.4f, Quaternion.identity, shieldColor, 2.4f, 2.2f);
+                if (CultivationArenaBuilder.Instance != null) CultivationArenaBuilder.Instance.PulseArena(shieldColor);
                 SpawnShield(origin, intensity);
                 break;
             case "ENERGY_SLASH":
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(origin, Quaternion.identity, slashColor, 1.9f, 0.9f);
                 SpawnEnergySlash(origin, intensity);
                 break;
             case "HEAL":
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(new Vector3(origin.x, -2.1f, origin.z), Quaternion.Euler(90f, 0f, 0f), healColor, 3.0f, 2.4f);
+                if (CultivationArenaBuilder.Instance != null) CultivationArenaBuilder.Instance.PulseArena(healColor);
                 SpawnHeal(origin, intensity);
                 break;
             case "LIGHTNING":
-                SpawnLightning(origin, intensity);
+                Vector3 strikePos = GetTargetPosition(origin + Vector3.forward * 5f);
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(strikePos + Vector3.up * 6.5f, Quaternion.Euler(90f, 0f, 0f), lightningColor, 3.2f, 1.2f);
+                SpawnLightning(strikePos, intensity);
+                NotifyCoreHit("LIGHTNING", lightningColor, intensity);
                 break;
             case "AURA":
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(new Vector3(origin.x, -2.1f, origin.z), Quaternion.Euler(90f, 0f, 0f), auraColor, 4.2f, 1.8f);
+                if (CultivationArenaBuilder.Instance != null) CultivationArenaBuilder.Instance.PulseArena(auraColor);
                 SpawnAura(origin, intensity);
                 break;
             case "DRAGON_SUMMON":
-                SpawnDragonSummon(origin, intensity);
+                Vector3 dragonOrigin = GetTargetPosition(origin + Vector3.forward * 4f);
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(new Vector3(dragonOrigin.x, -2.1f, dragonOrigin.z), Quaternion.Euler(90f, 0f, 0f), dragonColor, 3.8f, 3.0f);
+                SpawnDragonSummon(dragonOrigin, intensity);
+                NotifyCoreHit("DRAGON_SUMMON", dragonColor, intensity * 1.4f);
                 break;
             case "MAGIC_FORMATION":
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(new Vector3(0f, -2.05f, 2.5f), Quaternion.Euler(90f, 0f, 0f), new Color(0.8f, 0.35f, 1f, 1f), 6.2f, 4.5f);
+                if (CultivationArenaBuilder.Instance != null) CultivationArenaBuilder.Instance.PulseArena(new Color(0.8f, 0.35f, 1f, 1f));
                 SpawnMagicFormation(origin, intensity);
                 break;
             case "EARTHQUAKE":
+                Color earthCol = new Color(0.95f, 0.55f, 0.15f, 1f);
+                if (MagicArrayRenderer.Instance != null)
+                    MagicArrayRenderer.Instance.SpawnTransientArray(new Vector3(0f, -2.05f, 2.5f), Quaternion.Euler(90f, 0f, 0f), earthCol, 5.0f, 2.0f);
                 SpawnEarthquake(origin, intensity);
+                NotifyCoreHit("EARTHQUAKE", earthCol, intensity);
                 break;
             default:
                 Debug.LogWarning($"Unknown spell: {spellName}");
@@ -178,12 +234,14 @@ public class SpellEffectsManager : MonoBehaviour
         );
         trail.colorGradient = gradient;
 
-        // Add movement script to shoot forward
+        // Aim directly at Spirit Core in the Donghua arena
         ProjectileMovement pm = fireball.AddComponent<ProjectileMovement>();
-        pm.direction = Vector3.forward;
+        pm.direction = GetTargetDirection(origin);
         pm.speed = 18f;
-        pm.lifeTime = 2.5f;
+        pm.lifeTime = 1.6f;
         pm.burstColor = fireColor;
+        pm.spellName = "FIREBALL";
+        pm.power = intensity;
     }
 
     #endregion
@@ -257,13 +315,15 @@ public class SpellEffectsManager : MonoBehaviour
         trail.time = 0.3f;
         trail.material = CreateSpellMaterial(slashColor, true, true);
 
-        // Move forward rapidly and rotate around Z axis for a spin effect
+        // Aim flying sword slash directly toward Spirit Core
         ProjectileMovement pm = slash.AddComponent<ProjectileMovement>();
-        pm.direction = Vector3.forward;
+        pm.direction = GetTargetDirection(origin);
         pm.speed = 26f;
-        pm.lifeTime = 1.2f;
-        pm.spinVector = new Vector3(0f, 0f, 360f); // Spin on forward axis
+        pm.lifeTime = 1.0f;
+        pm.spinVector = new Vector3(0f, 0f, 360f);
         pm.burstColor = slashColor;
+        pm.spellName = "ENERGY_SLASH";
+        pm.power = intensity;
     }
 
     #endregion
@@ -511,6 +571,8 @@ public class ProjectileMovement : MonoBehaviour
     public float lifeTime = 2f;
     public Vector3 spinVector = Vector3.zero;
     public Color burstColor = Color.white;
+    public string spellName = "FIREBALL";
+    public float power = 1.5f;
 
     private void Update()
     {
@@ -518,6 +580,18 @@ public class ProjectileMovement : MonoBehaviour
         if (spinVector != Vector3.zero)
         {
             transform.Rotate(spinVector * Time.deltaTime, Space.Self);
+        }
+
+        // Check proximity hit against Spirit Core
+        if (CultivationArenaBuilder.Instance != null && CultivationArenaBuilder.Instance.SpiritCore != null)
+        {
+            float dist = Vector3.Distance(transform.position, CultivationArenaBuilder.Instance.SpiritCore.transform.position);
+            if (dist < 1.6f)
+            {
+                CultivationArenaBuilder.Instance.SpiritCore.OnSpellHit(spellName, burstColor, power);
+                Explode();
+                return;
+            }
         }
 
         lifeTime -= Time.deltaTime;

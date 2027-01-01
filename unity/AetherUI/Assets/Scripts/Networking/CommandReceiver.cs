@@ -23,6 +23,10 @@ public class GestureCommand
     public float hand_y;
     public float hand_z;
     public bool has_hand;
+    public bool is_drawing;
+    public float draw_x;
+    public float draw_y;
+    public float rune_progress;
 }
 
 /// <summary>
@@ -66,7 +70,27 @@ public class CommandReceiver : MonoBehaviour
         Application.targetFrameRate = targetFrameRate;
 
         FindAndSetupOrb();
+        SetupDonghuaSystems();
         SetupHUD();
+    }
+
+    private void SetupDonghuaSystems()
+    {
+        if (FindFirstObjectByType<CultivationArenaBuilder>() == null)
+        {
+            GameObject arenaObj = new GameObject("DonghuaCultivationArena");
+            arenaObj.AddComponent<CultivationArenaBuilder>();
+        }
+        if (FindFirstObjectByType<MagicArrayRenderer>() == null)
+        {
+            GameObject arrObj = new GameObject("MagicArraySystem");
+            arrObj.AddComponent<MagicArrayRenderer>();
+        }
+        if (FindFirstObjectByType<RuneBrush3D>() == null)
+        {
+            GameObject brushObj = new GameObject("RuneBrushSystem");
+            brushObj.AddComponent<RuneBrush3D>();
+        }
     }
 
     private void SetupHUD()
@@ -185,6 +209,10 @@ public class CommandReceiver : MonoBehaviour
 
         LastCommand = cmd;
 
+        if (RuneBrush3D.Instance != null)
+        {
+            RuneBrush3D.Instance.UpdateBrush(cmd.is_drawing, cmd.draw_x, cmd.draw_y);
+        }
         if (orbEffects != null)
         {
             orbEffects.HandleGesture(cmd);

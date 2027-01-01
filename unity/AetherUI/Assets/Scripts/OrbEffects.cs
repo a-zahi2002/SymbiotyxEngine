@@ -241,6 +241,27 @@ public class OrbEffects : MonoBehaviour
             }
         }
 
+        // Update live Qi-charging Daoist/Bagua Magic Array around the orb
+        if (MagicArrayRenderer.Instance != null)
+        {
+            string arraySpell = !string.IsNullOrEmpty(cmd.active_spell) && cmd.active_spell != "NONE"
+                ? cmd.active_spell
+                : displayedSpell;
+            MagicArrayRenderer.Instance.UpdateQiState(
+                cmd.state ?? "IDLE",
+                arraySpell,
+                cmd.qi_level,
+                transform.position,
+                GetSpellColor(arraySpell, intensity)
+            );
+        }
+
+        // Flash recognized 3D geometric rune glyph
+        if (RuneBrush3D.Instance != null && !string.IsNullOrEmpty(cmd.rune) && cmd.rune != "NONE" && !string.IsNullOrEmpty(cmd.spell) && cmd.spell != "NONE")
+        {
+            RuneBrush3D.Instance.FlashRecognizedRune(cmd.rune, transform.position, GetSpellColor(cmd.spell, intensity));
+        }
+
         // Trigger procedural 3D spell VFX
         if (spellEffectsManager != null && !string.IsNullOrEmpty(cmd.spell) && cmd.spell != "NONE")
         {
