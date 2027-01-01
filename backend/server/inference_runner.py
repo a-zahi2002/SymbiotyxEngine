@@ -71,6 +71,8 @@ def run_inference(
             process_frame,
             extract_landmarks,
             draw_landmarks,
+            preprocess_frame_gpu,
+            OPENCL_ACTIVE,
         )
         from backend.capture.sequence_buffer import SequenceBuffer
         from backend.filters.one_euro_filter import HandLandmarksFilter
@@ -193,7 +195,7 @@ def run_inference(
     fps_ema = float(config.TARGET_CV_FPS)
     last_loop_time = time.perf_counter()
 
-    print(f"[INFERENCE] [OK] Live loop running at {config.FRAME_WIDTH}x{config.FRAME_HEIGHT} (target {config.TARGET_CV_FPS} FPS). Press Q to quit.")
+    print(f"[INFERENCE] [OK] Live loop running at {config.FRAME_WIDTH}x{config.FRAME_HEIGHT} (infer {config.INFERENCE_WIDTH}x{config.INFERENCE_HEIGHT} @ {config.TARGET_CV_FPS} FPS, OpenCL GPU={OPENCL_ACTIVE}). Press Q to quit.")
 
     try:
         while True:
@@ -203,13 +205,18 @@ def run_inference(
             if dt_loop > 0:
                 fps_ema = 0.9 * fps_ema + 0.1 * (1.0 / dt_loop)
 
-            ret, frame = cap.read()
+            ret, raw_frame = cap.read()
             if not ret:
                 time.sleep(0.01)
                 continue
 
-            frame = cv2.flip(frame, 1)
-            results = process_frame(frame, hands)
+            # Offload flip + 320x240 downscale + BGR->RGB conversion to Intel Iris Xe via OpenCL
+            frame, infer_rgb = preprocess_frame_gpu(
+                raw_frame,
+                flip=True,
+                resize_to=(config.INFERENCE_WIDTH, config.INFERENCE_HEIGHT),
+            )
+            results = process_frame(frame, hands, rgb_frame=infer_rgb)
             if not headless:
                 draw_landmarks(frame, results, mp_drawing, mp_hands)
 
@@ -300,8 +307,8 @@ def run_inference(
                 # Continuous mid-air sliding-window dynamic gesture detection (no need to leave frame!)
                 if (
                     not is_drawing
-                    and len(rolling_motion_buf) >= 14
-                    and total_frames % 4 == 0
+                    and len(rolling_motion_buf) >= 12
+                    and total_frames % 5 == 0
                     and (timestamp - last_midair_dynamic_time) >= 1.1
                 ):
                     motion_res = dynamic_engine.recognize(list(rolling_motion_buf))

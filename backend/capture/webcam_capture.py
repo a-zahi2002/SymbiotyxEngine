@@ -67,6 +67,39 @@ DATA_RAW_DIR = os.path.join(PROJECT_ROOT, "data", "raw")
 VALID_HANDS = ("left", "right", "both")
 VALID_SPEEDS = ("slow", "medium", "fast")
 
+# Configure OpenCV for low CPU contention & Intel Iris Xe OpenCL GPU preprocessing
+cv2.setNumThreads(config.OPENCV_NUM_THREADS)
+OPENCL_ACTIVE = False
+if config.USE_OPENCL_GPU and cv2.ocl.haveOpenCL():
+    cv2.ocl.setUseOpenCL(True)
+    OPENCL_ACTIVE = cv2.ocl.useOpenCL()
+
+
+def preprocess_frame_gpu(bgr_frame: Any, flip: bool = True, resize_to: tuple[int, int] | None = None) -> tuple[Any, Any]:
+    """
+    Runs mirror flip, RGB conversion, and optional downscaling on the Intel Iris Xe GPU
+    via OpenCV OpenCL (cv2.UMat), keeping CPU usage minimal.
+    Returns (display_bgr_numpy, inference_rgb_numpy).
+    """
+    if OPENCL_ACTIVE:
+        u_frame = cv2.UMat(bgr_frame)
+        if flip:
+            u_frame = cv2.flip(u_frame, 1)
+        display_bgr = u_frame.get()
+        if resize_to is not None:
+            u_small = cv2.resize(u_frame, resize_to, interpolation=cv2.INTER_LINEAR)
+            u_rgb = cv2.cvtColor(u_small, cv2.COLOR_BGR2RGB)
+        else:
+            u_rgb = cv2.cvtColor(u_frame, cv2.COLOR_BGR2RGB)
+        return display_bgr, u_rgb.get()
+
+    display_bgr = cv2.flip(bgr_frame, 1) if flip else bgr_frame
+    if resize_to is not None:
+        small = cv2.resize(display_bgr, resize_to, interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+    else:
+        rgb = cv2.cvtColor(display_bgr, cv2.COLOR_BGR2RGB)
+    return display_bgr, rgb
 # Standard 21-landmark MediaPipe Hand skeleton connections (no mp.solutions dependency)
 HAND_CONNECTIONS = (
     (0, 1), (1, 2), (2, 3), (3, 4),          # Thumb
@@ -144,9 +177,14 @@ class HandLandmarkerWrapper:
         self._last_timestamp_ms = ts
         return ts
 
-    def process(self, bgr_frame: Any) -> Any:
-        """Process a BGR OpenCV frame and return the latest HandLandmarkerResult."""
-        rgb_frame = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+    def process(self, bgr_frame: Any, rgb_frame: Any = None) -> Any:
+        """Process a BGR (or pre-converted GPU-resized RGB) frame and return the latest HandLandmarkerResult."""
+        if rgb_frame is None:
+            _, rgb_frame = preprocess_frame_gpu(
+                bgr_frame,
+                flip=False,
+                resize_to=(config.INFERENCE_WIDTH, config.INFERENCE_HEIGHT),
+            )
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
         ts = self._next_timestamp_ms()
 
@@ -196,11 +234,23 @@ def initialize_camera(index: int = CAMERA_INDEX, width: int = CAMERA_WIDTH, heig
 # ─────────────────────────── MediaPipe Setup ───────────────────────────
 
 def initialize_hands(live_stream: bool = False):
-    """Create and return a configured HandLandmarkerWrapper.
+    """Create and return a GPU-accelerated OpenVINO HandTracker (Intel Iris Xe)
+    when available, falling back seamlessly to MediaPipe Tasks HandLandmarker (CPU).
 
     Returns:
-        Tuple of (HandLandmarkerWrapper, None, HAND_CONNECTIONS) for backward compatibility.
+        Tuple of (tracker, None, HAND_CONNECTIONS) for backward compatibility.
     """
+    if config.USE_OPENVINO_GPU:
+        try:
+            from backend.capture.openvino_hand_tracker import OpenVINOHandTracker
+
+            ov_tracker = OpenVINOHandTracker(device="GPU", max_num_hands=MAX_NUM_HANDS)
+            if ov_tracker.device == "GPU":
+                print("[INFO] Using Intel OpenVINO GPU HandTracker (Intel Iris Xe hardware acceleration)")
+                return ov_tracker, None, HAND_CONNECTIONS
+        except Exception as e:
+            print(f"[WARN] OpenVINO GPU tracker unavailable ({e}). Falling back to MediaPipe CPU.")
+
     wrapper = HandLandmarkerWrapper(live_stream=live_stream)
     mode_label = "LIVE_STREAM" if live_stream else "VIDEO"
     print(f"[INFO] MediaPipe Tasks HandLandmarker initialized ({mode_label} mode)")
@@ -209,9 +259,9 @@ def initialize_hands(live_stream: bool = False):
 
 # ─────────────────────────── Frame Processing ───────────────────────────
 
-def process_frame(frame, hands: HandLandmarkerWrapper):
-    """Run MediaPipe hand detection on a single BGR frame."""
-    return hands.process(frame)
+def process_frame(frame, hands: HandLandmarkerWrapper, rgb_frame=None):
+    """Run MediaPipe hand detection on a single BGR (or GPU-preprocessed RGB) frame."""
+    return hands.process(frame, rgb_frame=rgb_frame)
 
 
 def extract_landmarks(results: Any) -> List[HandDataDict]:

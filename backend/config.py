@@ -9,11 +9,16 @@ import os
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
-# Webcam settings (640x480 cuts pixel processing by ~67% vs 720p with zero MediaPipe accuracy loss)
+# Webcam settings (640x480 capture, 320x240 GPU-resized inference @ 20 FPS for low CPU usage)
 CAMERA_INDEX = 0
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
-TARGET_CV_FPS = 30
+INFERENCE_WIDTH = 320
+INFERENCE_HEIGHT = 240
+TARGET_CV_FPS = 20
+OPENCV_NUM_THREADS = 2
+USE_OPENCL_GPU = True
+USE_OPENVINO_GPU = True
 
 # Hand tracking settings (MediaPipe Tasks HandLandmarker)
 MAX_HANDS = 2

@@ -298,14 +298,20 @@ def test_dynamic_engine_and_gru_latency():
 
 
 def test_mediapipe_hand_landmarker():
-    print("[TEST 9/10] MediaPipe Tasks HandLandmarker initialization & frame inference...")
-    from backend.capture.webcam_capture import HandLandmarkerWrapper
+    print("[TEST 9/10] OpenVINO Intel Iris Xe GPU & MediaPipe HandLandmarker inference...")
+    from backend.capture.webcam_capture import initialize_hands, preprocess_frame_gpu
 
-    tracker = HandLandmarkerWrapper(live_stream=False)
+    t0 = time.perf_counter()
+    tracker, _, _ = initialize_hands(live_stream=False)
+    load_ms = (time.perf_counter() - t0) * 1000.0
     try:
         blank = np.zeros((480, 640, 3), dtype=np.uint8)
-        res = tracker.process(blank)
+        _, infer_rgb = preprocess_frame_gpu(blank, flip=True, resize_to=(320, 240))
+        t1 = time.perf_counter()
+        res = tracker.process(blank, rgb_frame=infer_rgb)
+        infer_ms = (time.perf_counter() - t1) * 1000.0
         assert res is not None
+        print(f"  Tracker: {type(tracker).__name__} (load={load_ms:.0f} ms, frame={infer_ms:.2f} ms)")
     finally:
         tracker.close()
     print("  PASSED")

@@ -1,7 +1,8 @@
 # SymbiotixEngine Python Dependencies
 # Recommended: Python 3.10, 3.11, or 3.12
 
-# Core Computer Vision & Tracking (MediaPipe Tasks HandLandmarker API)
+# Core Computer Vision & Tracking (OpenVINO Intel GPU + MediaPipe Tasks fallback)
+openvino>=2025.0.0
 mediapipe>=0.10.30
 opencv-python>=4.9.0
 numpy>=1.26.0,<2.0.0

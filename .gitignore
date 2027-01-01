@@ -29,6 +29,7 @@ htmlcov/
 .coverage.*
 *.cover
 *.log
+backend/models/openvino/
 
 # =====================
 # Unity
