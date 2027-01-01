@@ -341,6 +341,9 @@ def run_inference(
 
                 # Stream live tracking payload (every frame when drawing runes for silky 3D brush, else every 2nd frame)
                 if is_drawing or total_frames % 2 == 0:
+                    lm_flat = []
+                    for lm in primary_hand["landmarks"]:
+                        lm_flat.extend([round(lm["x"], 4), round(lm["y"], 4), round(lm["z"], 4)])
                     live_payload = {
                         "command": "tracking",
                         "intensity": round(live_intensity, 4),
@@ -361,6 +364,7 @@ def run_inference(
                         "draw_x": shared["draw_x"],
                         "draw_y": shared["draw_y"],
                         "rune_progress": shared["rune_progress"],
+                        "landmarks_flat": lm_flat,
                     }
                     emit(live_payload)
 

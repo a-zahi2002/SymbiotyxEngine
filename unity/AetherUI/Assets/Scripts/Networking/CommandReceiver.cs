@@ -27,6 +27,7 @@ public class GestureCommand
     public float draw_x;
     public float draw_y;
     public float rune_progress;
+    public float[] landmarks_flat;
 }
 
 /// <summary>
@@ -90,6 +91,36 @@ public class CommandReceiver : MonoBehaviour
         {
             GameObject brushObj = new GameObject("RuneBrushSystem");
             brushObj.AddComponent<RuneBrush3D>();
+        }
+        if (FindFirstObjectByType<SpellMaterialLibrary>() == null)
+        {
+            GameObject libObj = new GameObject("SpellMaterialLibrary");
+            libObj.AddComponent<SpellMaterialLibrary>();
+        }
+        if (FindFirstObjectByType<DonghuaPostFX>() == null)
+        {
+            GameObject fxObj = new GameObject("DonghuaPostFX");
+            fxObj.AddComponent<DonghuaPostFX>();
+        }
+        if (FindFirstObjectByType<CinematicCameraDirector>() == null)
+        {
+            GameObject camDirObj = new GameObject("CinematicCameraDirector");
+            camDirObj.AddComponent<CinematicCameraDirector>();
+        }
+        if (FindFirstObjectByType<SpellChoreographer>() == null)
+        {
+            GameObject chorObj = new GameObject("SpellChoreographer");
+            chorObj.AddComponent<SpellChoreographer>();
+        }
+        if (FindFirstObjectByType<SpectralQiHand>() == null)
+        {
+            GameObject handObj = new GameObject("SpectralQiHand");
+            handObj.AddComponent<SpectralQiHand>();
+        }
+        if (FindFirstObjectByType<CultivationRealmManager>() == null)
+        {
+            GameObject realmObj = new GameObject("CultivationRealmManager");
+            realmObj.AddComponent<CultivationRealmManager>();
         }
     }
 

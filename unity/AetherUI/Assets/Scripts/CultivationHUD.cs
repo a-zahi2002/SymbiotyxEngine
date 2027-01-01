@@ -142,6 +142,24 @@ public class CultivationHUD : MonoBehaviour
         {
             DrawGrimoirePanel();
         }
+        DrawReactionBanner();
+    }
+
+    private void DrawReactionBanner()
+    {
+        if (CultivationRealmManager.Instance == null || CultivationRealmManager.Instance.BannerTimer <= 0f) return;
+        string banner = CultivationRealmManager.Instance.LastReactionBanner;
+        if (string.IsNullOrEmpty(banner)) return;
+
+        float bw = 460f;
+        float bh = 46f;
+        Rect r = new Rect((Screen.width - bw) * 0.5f, 22f, bw, bh);
+        GUI.Box(r, GUIContent.none, panelStyle);
+
+        GUIStyle centered = new GUIStyle(titleStyle);
+        centered.alignment = TextAnchor.MiddleCenter;
+        centered.fontSize = 17;
+        GUI.Label(r, banner, centered);
     }
 
     private void DrawStatusPanel()
@@ -150,8 +168,11 @@ public class CultivationHUD : MonoBehaviour
         int hits = (CultivationArenaBuilder.Instance != null && CultivationArenaBuilder.Instance.SpiritCore != null)
             ? CultivationArenaBuilder.Instance.SpiritCore.TotalHits
             : 0;
+        string realm = CultivationRealmManager.Instance != null ? CultivationRealmManager.Instance.CurrentRealmName : "Qi Condensation";
+        string coreEl = CultivationRealmManager.Instance != null ? CultivationRealmManager.Instance.CoreAffinity.ToString() : "Metal";
+        float realmProg = CultivationRealmManager.Instance != null ? CultivationRealmManager.Instance.NextRealmProgress : 0f;
 
-        Rect panelRect = new Rect(16, 16, 305, 224);
+        Rect panelRect = new Rect(16, 16, 318, 272);
         GUI.Box(panelRect, GUIContent.none, panelStyle);
 
         GUILayout.BeginArea(new Rect(panelRect.x + 12, panelRect.y + 8, panelRect.width - 24, panelRect.height - 16));
@@ -162,13 +183,22 @@ public class CultivationHUD : MonoBehaviour
         GUILayout.Label($"Status: {(connected ? "CONNECTED" : "WAITING FOR BACKEND...")}   ({fps:0} FPS)", labelStyle);
         GUI.color = prev;
 
+        GUILayout.Label($"Realm : {realm}", headerStyle);
+        Rect xpBar = GUILayoutUtility.GetRect(275, 8);
+        GUI.Box(xpBar, GUIContent.none, barBgStyle);
+        if (realmProg > 0.01f)
+        {
+            GUI.Box(new Rect(xpBar.x, xpBar.y, xpBar.width * realmProg, xpBar.height), GUIContent.none, barFillStyle);
+        }
+
+        GUILayout.Label($"Core Affinity: {coreEl}   |   Hits: {hits}", labelStyle);
         GUILayout.Label($"Mudra : {currentMudra}" + (isDrawing ? "  [DRAWING SEAL]" : ""), labelStyle);
         GUILayout.Label($"State : {currentState}   |   Rune: {activeRune}", labelStyle);
         GUILayout.Label($"Focus : {activeSpell}   |   Cast: {lastCastSpell}", labelStyle);
-        GUILayout.Label($"Qi    : {qiLevel:0.0}   |   Core Hits: {hits}", labelStyle);
+        GUILayout.Label($"Qi    : {qiLevel:0.0}   |   Intensity: {intensity:0.00}", labelStyle);
 
         GUILayout.Space(4);
-        Rect barRect = GUILayoutUtility.GetRect(265, 12);
+        Rect barRect = GUILayoutUtility.GetRect(275, 11);
         GUI.Box(barRect, GUIContent.none, barBgStyle);
         float fillFrac = Mathf.Clamp01(qiLevel / 40f);
         if (fillFrac > 0.01f)

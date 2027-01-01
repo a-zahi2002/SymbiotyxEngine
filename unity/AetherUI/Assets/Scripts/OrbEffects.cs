@@ -241,6 +241,21 @@ public class OrbEffects : MonoBehaviour
             }
         }
 
+        Color activeElemColor = GetSpellColor(displayedSpell, intensity);
+
+        // Update Spectral Qi Hand avatar (21 smoothed landmarks cradling the orb)
+        if (SpectralQiHand.Instance != null)
+        {
+            SpectralQiHand.Instance.UpdateHand(cmd.has_hand, transform.position, cmd.landmarks_flat, activeElemColor);
+        }
+
+        // Subtle camera FOV push-in while charging Qi
+        if (CinematicCameraDirector.Instance != null)
+        {
+            bool charging = cmd.state == "PREPARING" || cmd.state == "GATHERING_QI" || cmd.state == "CHARGING";
+            CinematicCameraDirector.Instance.SetChargingFocus(charging, cmd.qi_level / 40f);
+        }
+
         // Update live Qi-charging Daoist/Bagua Magic Array around the orb
         if (MagicArrayRenderer.Instance != null)
         {
@@ -262,10 +277,17 @@ public class OrbEffects : MonoBehaviour
             RuneBrush3D.Instance.FlashRecognizedRune(cmd.rune, transform.position, GetSpellColor(cmd.spell, intensity));
         }
 
-        // Trigger procedural 3D spell VFX
-        if (spellEffectsManager != null && !string.IsNullOrEmpty(cmd.spell) && cmd.spell != "NONE")
+        // Trigger full 4-Phase Choreographed Donghua Spell VFX (Anticipation -> Release -> Impact -> Aftermath)
+        if (!string.IsNullOrEmpty(cmd.spell) && cmd.spell != "NONE")
         {
-            spellEffectsManager.CastSpell(cmd.spell, transform.position, intensity);
+            if (SpellChoreographer.Instance != null)
+            {
+                SpellChoreographer.Instance.CastChoreographedSpell(cmd.spell, transform.position, intensity);
+            }
+            else if (spellEffectsManager != null)
+            {
+                spellEffectsManager.CastSpell(cmd.spell, transform.position, intensity);
+            }
         }
 
         // Secondary particle burst on high-intensity cast
