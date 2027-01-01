@@ -27,6 +27,14 @@ import time
 import traceback
 import json
 
+# Reconfigure stdout/stderr to UTF-8 on Windows to prevent UnicodeEncodeError in new consoles
+if sys.platform == "win32":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+
+
 # ── Path setup ──────────────────────────────────────────────────────────────
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
@@ -107,7 +115,7 @@ def run_inference():
         run_demo_mode()
         return
 
-    print("[INFERENCE] ✅ Webcam opened successfully!")
+    print("[INFERENCE] [OK] Webcam opened successfully!")
 
     # Set a reasonable resolution (720p is a good balance of quality & speed)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
@@ -169,7 +177,7 @@ def run_inference():
             "has_hand": shared["has_hand"]
         }
         post_command(unity_payload)
-        print(f"[SPELL] Cast → {unity_payload.get('spell')} (intensity={unity_payload.get('intensity'):.2f})")
+        print(f"[SPELL] Cast -> {unity_payload.get('spell')} (intensity={unity_payload.get('intensity'):.2f})")
 
     event_bus.subscribe("spell_cast", on_spell_cast)
 
@@ -180,7 +188,7 @@ def run_inference():
     max_idle_frames = 15
     total_frames = 0
 
-    print("[INFERENCE] ✅ Starting inference loop. Press Q in the camera window to quit.")
+    print("[INFERENCE] [OK] Starting inference loop. Press Q in the camera window to quit.")
 
     try:
         while True:
@@ -405,7 +413,7 @@ def run_inference():
             cv2.destroyAllWindows()
         except Exception:
             pass
-        print("[INFERENCE] ✅ Cleanup complete.")
+        print("[INFERENCE] [OK] Cleanup complete.")
 
 
 def run_demo_mode():

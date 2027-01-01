@@ -20,6 +20,24 @@ import json
 import os
 import time
 import sys
+from typing import TypedDict, List, Any
+
+class LandmarkDict(TypedDict):
+    id: int
+    x: float
+    y: float
+    z: float
+
+class WristAbsoluteDict(TypedDict):
+    x: float
+    y: float
+    z: float
+
+class HandDataDict(TypedDict):
+    hand: str
+    landmarks: List[LandmarkDict]
+    wrist_absolute: WristAbsoluteDict
+
 
 # ─────────────────────────── Path Configuration ───────────────────────────
 
@@ -128,7 +146,7 @@ def process_frame(frame, hands):
     return results
 
 
-def extract_landmarks(results):
+def extract_landmarks(results: Any) -> List[HandDataDict]:
     """Extract landmark data from MediaPipe results.
 
     Produces a list of dicts, one per detected hand, each containing
@@ -144,7 +162,7 @@ def extract_landmarks(results):
     if not results.multi_hand_landmarks or not results.multi_handedness:
         return []
 
-    hands_data = []
+    hands_data: List[HandDataDict] = []
 
     for hand_landmarks, handedness in zip(
         results.multi_hand_landmarks, results.multi_handedness
@@ -155,7 +173,7 @@ def extract_landmarks(results):
 
         wrist_lm = hand_landmarks.landmark[0]
 
-        landmarks = []
+        landmarks: List[LandmarkDict] = []
         for idx, lm in enumerate(hand_landmarks.landmark):
             landmarks.append({
                 "id": idx,
@@ -175,6 +193,7 @@ def extract_landmarks(results):
         })
 
     return hands_data
+
 
 
 def draw_landmarks(frame, results, mp_drawing, mp_hands):

@@ -19,11 +19,18 @@ import sys
 import os
 import time
 
+# Reconfigure stdout/stderr to UTF-8 on Windows to prevent UnicodeEncodeError in new consoles
+if sys.platform == "win32":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 def main():
     print("=" * 60)
-    print("  SymbiotixEngine — Starting Backend Server")
+    print("  SymbiotixEngine - Starting Backend Server")
     print("=" * 60)
     print()
     print("  WebSocket endpoint : ws://localhost:8000/ws")

@@ -35,6 +35,13 @@ import sys
 import os
 from contextlib import asynccontextmanager
 
+# Reconfigure stdout/stderr to UTF-8 on Windows to prevent UnicodeEncodeError in new consoles
+if sys.platform == "win32":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
@@ -109,7 +116,7 @@ async def send_gesture_command(command: str, intensity: float) -> None:
         "intensity": round(intensity, 4)
     }
     await manager.broadcast(payload)
-    print(f"[INFERENCE] Broadcast → {json.dumps(payload)} ({manager.client_count} clients)")
+    print(f"[INFERENCE] Broadcast -> {json.dumps(payload)} ({manager.client_count} clients)")
 
 
 def run_fallback_loop(loop):

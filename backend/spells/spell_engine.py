@@ -5,8 +5,16 @@ Cultivation Qi State Machine and Spell Engine.
 Listens to event bus signals and resolves active spells and states.
 """
 
+import sys
 import time
 from backend.events.event_bus import event_bus
+
+# Reconfigure stdout/stderr to UTF-8 on Windows to prevent UnicodeEncodeError in new consoles
+if sys.platform == "win32":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
 from backend.spells.spell_registry import (
     SPELLS,
     STATE_IDLE,
@@ -135,7 +143,7 @@ class SpellEngine:
             "confidence": 0.95
         }
         
-        print(f"\n⚡ [SpellEngine] CASTING {self.active_spell}! Power: {cast_power:.2f} | Rune: {payload['rune']}")
+        print(f"\n[CAST] [SpellEngine] CASTING {self.active_spell}! Power: {cast_power:.2f} | Rune: {payload['rune']}")
         
         event_bus.publish("spell_cast", payload)
         self.change_state(STATE_CASTING)

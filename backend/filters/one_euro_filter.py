@@ -7,6 +7,14 @@ This reduces jitter and enhances spell stability.
 
 import math
 import time
+from typing import TypedDict, List
+
+class LandmarkDict(TypedDict):
+    id: int
+    x: float
+    y: float
+    z: float
+
 
 class LowPassFilter:
     """
@@ -72,14 +80,14 @@ class HandLandmarksFilter:
         self.dcutoff = dcutoff
         self.filters = {}  # maps (landmark_id, coord) -> OneEuroFilter
 
-    def filter(self, landmarks: list[dict], timestamp: float) -> list[dict]:
+    def filter(self, landmarks: List[LandmarkDict], timestamp: float) -> List[LandmarkDict]:
         """
         Smooth a list of 21 landmark dictionaries.
         """
         if not landmarks:
             return []
             
-        filtered_landmarks = []
+        filtered_landmarks: List[LandmarkDict] = []
         for lm in landmarks:
             lm_id = lm["id"]
             x, y, z = lm["x"], lm["y"], lm["z"]
