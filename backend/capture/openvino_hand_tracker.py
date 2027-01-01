@@ -98,7 +98,7 @@ class OpenVINOHandTracker:
         model_dir: Optional[str] = None,
         device: str = "GPU",
         max_num_hands: int = config.MAX_HANDS,
-        min_detection_confidence: float = 0.55,
+        min_detection_confidence: float = 0.45,
         min_presence_confidence: float = 0.50,
     ) -> None:
         import openvino as ov
@@ -282,22 +282,22 @@ class OpenVINOHandTracker:
 
         self._frame_counter += 1
 
-        # Only run palm detector when no hands tracked, or periodically to detect a 2nd hand
+        # Check for a 2nd hand every 3 frames (~0.15s) for near-instant dual-hand pickup
         need_detect = (
             len(self._tracked_rois) == 0
-            or (len(self._tracked_rois) < self.max_num_hands and self._frame_counter % 25 == 0)
+            or (len(self._tracked_rois) < self.max_num_hands and self._frame_counter % 3 == 0)
         )
         if need_detect:
             detected_rois = self._detect_palms(rgb)
             if len(self._tracked_rois) == 0:
                 self._tracked_rois = detected_rois
             else:
-                # Merge any newly detected hand that doesn't overlap existing tracked hand
+                # Merge any newly detected hand (tight 0.22 radius so close dual-hand mudras never merge)
                 for droi in detected_rois:
                     if len(self._tracked_rois) >= self.max_num_hands:
                         break
                     is_dup = any(
-                        math.hypot(droi[0] - troi[0], droi[1] - troi[1]) < 0.45 * max(droi[2], troi[2])
+                        math.hypot(droi[0] - troi[0], droi[1] - troi[1]) < 0.22 * max(droi[2], troi[2])
                         for troi in self._tracked_rois
                     )
                     if not is_dup:
@@ -314,6 +314,16 @@ class OpenVINOHandTracker:
                 out_landmarks.append(lms)
                 out_handedness.append([cat])
                 next_rois.append(nroi)
+
+        # If 2 hands are detected with the same handedness label, disambiguate by screen X
+        # (in mirrored view: user's left hand is on the left side of screen, right on the right)
+        if len(out_landmarks) == 2 and out_handedness[0][0].category_name == out_handedness[1][0].category_name:
+            if out_landmarks[0][0].x < out_landmarks[1][0].x:
+                out_handedness[0][0].category_name = "Left"
+                out_handedness[1][0].category_name = "Right"
+            else:
+                out_handedness[0][0].category_name = "Right"
+                out_handedness[1][0].category_name = "Left"
 
         self._tracked_rois = next_rois
         return OpenVINOHandResult(hand_landmarks=out_landmarks, handedness=out_handedness)
