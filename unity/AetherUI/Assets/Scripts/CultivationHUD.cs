@@ -1,4 +1,7 @@
 using UnityEngine;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
 
 /// <summary>
 /// Lightweight, zero-asset runtime HUD overlay for SymbiotixEngine AetherUI.
@@ -53,7 +56,19 @@ public class CultivationHUD : MonoBehaviour
             fps = Mathf.Lerp(fps, 1f / Time.unscaledDeltaTime, 0.1f);
         }
 
+        bool togglePressed = false;
+#if ENABLE_INPUT_SYSTEM
+        if (Keyboard.current != null && Keyboard.current.hKey.wasPressedThisFrame)
+        {
+            togglePressed = true;
+        }
+#elif ENABLE_LEGACY_INPUT_MANAGER
         if (Input.GetKeyDown(KeyCode.H))
+        {
+            togglePressed = true;
+        }
+#endif
+        if (togglePressed)
         {
             showHUD = !showHUD;
         }
