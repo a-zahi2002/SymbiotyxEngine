@@ -129,10 +129,14 @@ class OpenVINOHandTracker:
 
         compile_cfg = {
             "PERFORMANCE_HINT": "LATENCY",
+            "PERFORMANCE_HINT_NUM_REQUESTS": 1,
             "CACHE_DIR": self.cache_dir,
         }
         if self.device == "GPU":
             compile_cfg["INFERENCE_PRECISION_HINT"] = "f16"
+            # Prevent Intel GPU driver from busy-spin-waiting on CPU while Iris Xe computes
+            compile_cfg["GPU_HOST_TASK_PRIORITY"] = "LOW"
+            compile_cfg["GPU_QUEUE_THROTTLE"] = "MEDIUM"
 
         det_model = core.read_model(det_path)
         lm_model = core.read_model(lm_path)
