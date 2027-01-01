@@ -1,36 +1,19 @@
 # Computer Vision & Capture Pipeline
 
 ## Overview
-The computer vision pipeline is the sensory organ of the Symbiotix Engine. Its primary goal is to reliably extract human intent from raw video streams with minimal latency, transforming pixels into structured contextual data.
+The computer vision pipeline extracts 3D hand landmarks from webcam video using **OpenCV** (`640×480 @ 30 FPS`, `CAP_DSHOW` on Windows) and **MediaPipe Tasks `HandLandmarker`** (`RunningMode.LIVE_STREAM`).
 
-## Core Technologies
-- **OpenCV (`cv2`):** Handles camera interfacing, frame reading, and image flipping (to create a mirror effect for intuitive interaction).
-- **MediaPipe Hands:** A highly optimized machine learning framework by Google capable of inferring 21 3D landmarks of a hand from a single frame.
-
-## The Capture Loop (`inference_worker_sync`)
-Because computer vision is notoriously CPU-intensive and blocking, the capture loop is isolated within a dedicated Python daemon thread (`threading.Thread`). This prevents the heavy OpenCV `cap.read()` operations from freezing the concurrent asynchronous WebSocket server.
-
-### 1. Frame Processing
-For every frame captured:
-1. The image is flipped horizontally for a mirror effect.
-2. The image is passed to `process_frame(frame, hands)` which executes the MediaPipe inference.
-3. Features are optionally drawn onto a debug HUD using `draw_landmarks`.
-
-### 2. Live Tracking Intensity
-To provide continuous, organic feedback in Unity before a gesture even finishes, the system calculates a "live intensity". 
-- It extracts the bounding box of the detected hand landmarks.
-- The diagonal scale of this bounding box is calculated: `hand_scale = sqrt(dx^2 + dy^2)`.
-- This scale is clamped and normalized into an intensity value between `0.5` and `3.0`.
-- This allows the 3D Engine to physically pulse and breathe in direct synchronization with the user's hand distance.
-
-### 3. The Sequence Buffer
-Static poses form only a fraction of natural human gestures. Therefore, historical context is required.
-- As landmarks are detected, they are pushed into a `SequenceBuffer` alongside their timestamp.
-- The pipeline tracks an `idle_frames` counter. If the hand leaves the frame (or tracking fails) for more than `max_idle_frames` (e.g., 15 frames), the system considers the current gesture "complete".
-- The buffered sequence of frames is then extracted as a single, unified temporal gesture, ready to be passed into a Neural Network for classification.
-
-### 4. Graceful Degradation
-To ensure system stability during development, the pipeline includes a robust fallback mode. If the PyTorch model (`gesture_model.pth`) is entirely missing, the system gracefully degrades:
-- It keeps the OpenCV webcam live and continues to track the hand.
-- Instead of crashing, it simulates a gesture prediction randomly from a predefined list (`"swipe_right"`, `"zoom_in"`, etc.).
-- This allows frontend UI research and development to continue uninterrupted without requiring a fully trained neural network.
+## Pipeline Stages
+1. **Frame Acquisition (`initialize_camera`)**: Captures mirrored frames at `640×480` with `CAP_PROP_BUFFERSIZE = 1` to minimize capture queue lag and reduce pixel workload by ~67% compared to 720p.
+2. **Asynchronous Hand Tracking (`HandLandmarkerWrapper`)**: Uses `backend/models/hand_landmarker.task` via `detect_async(mp_image, timestamp_ms)` so MediaPipe inference never stalls the OpenCV UI loop.
+3. **Landmark Extraction & One-Euro Filtering**:
+   - `extract_landmarks()` outputs 21 wrist-relative landmarks plus `wrist_absolute` (`x, y, z`).
+   - `HandLandmarksFilter` applies per-coordinate adaptive One-Euro smoothing to eliminate jitter.
+4. **Static Mudras & Temporal Consensus**:
+   - `GestureEngine` classifies all 11 mudras using palm-size-normalized thresholds (`dist(wrist, middle_mcp)`), making detection invariant to hand-to-camera distance.
+   - `GestureSmoother` applies a 3-frame majority-vote filter to suppress single-frame flickers.
+5. **Velocity & Qi Energy**:
+   - `intensity_analysis.compute_frame_velocity()` computes true 3D wrist speed from `wrist_absolute`, driving live intensity and `SpellEngine` Qi gathering.
+6. **Dynamic Gestures & Runes**:
+   - `POINTING` / `PINCH` trajectories feed `DollarOneRecognizer` ($1 2D stroke recognizer).
+   - Completed gesture windows feed `HybridDynamicGestureEngine`, which fuses kinematic rules with the pure-NumPy GRU (`backend/models/gesture_model.npz`, < 0.2 ms CPU inference).

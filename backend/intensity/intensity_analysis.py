@@ -38,12 +38,19 @@ def compute_frame_velocity(prev_frame: dict, current_frame: dict) -> float:
     if dt <= 0:
         return 0.0
 
-    # Helper to find the wrist (landmark 0)
+    # Helper to find the wrist position (prefer absolute wrist coordinates when landmarks are wrist-relative)
     def get_wrist_coords(frame: dict) -> tuple[float, float, float] | None:
+        wrist_abs = frame.get("wrist_absolute")
+        if isinstance(wrist_abs, dict) and "x" in wrist_abs and "y" in wrist_abs:
+            return (
+                float(wrist_abs["x"]),
+                float(wrist_abs["y"]),
+                float(wrist_abs.get("z", 0.0)),
+            )
         landmarks = frame.get("landmarks", [])
         for lm in landmarks:
             if lm.get("id") == 0:
-                return (lm["x"], lm["y"], lm["z"])
+                return (float(lm["x"]), float(lm["y"]), float(lm.get("z", 0.0)))
         return None
 
     p1 = get_wrist_coords(prev_frame)

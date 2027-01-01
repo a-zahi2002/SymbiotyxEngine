@@ -19,6 +19,9 @@ public class SpellEffectsManager : MonoBehaviour
     public Color auraColor = new Color(1f, 0.75f, 0f, 0.8f);     // Golden Emperor Aura
     public Color dragonColor = new Color(1f, 0.1f, 0.6f, 0.8f);   // Magenta Dragon Qi
 
+    private readonly Dictionary<string, Material> materialCache = new Dictionary<string, Material>();
+    private Shader cachedSpellShader;
+
     private void Awake()
     {
         if (Instance == null)
@@ -28,7 +31,23 @@ public class SpellEffectsManager : MonoBehaviour
         else
         {
             Destroy(gameObject);
+            return;
         }
+
+        cachedSpellShader = Shader.Find("Universal Render Pipeline/Lit");
+        if (cachedSpellShader == null)
+        {
+            cachedSpellShader = Shader.Find("Standard");
+        }
+    }
+
+    private void OnDestroy()
+    {
+        foreach (var mat in materialCache.Values)
+        {
+            if (mat != null) Destroy(mat);
+        }
+        materialCache.Clear();
     }
 
     /// <summary>
@@ -76,25 +95,28 @@ public class SpellEffectsManager : MonoBehaviour
 
     #region Shader & Material Helpers
 
-    private Material CreateSpellMaterial(Color color, bool transparent = true, bool additive = false)
+    public Material CreateSpellMaterial(Color color, bool transparent = true, bool additive = false)
     {
-        // Use URP shader if available, fallback to Standard
-        Shader targetShader = Shader.Find("Universal Render Pipeline/Lit");
-        if (targetShader == null)
+        // Reuse cached Material instances per (color, transparent, additive) to prevent
+        // GPU memory leaks and shader recompilation hitches on integrated GPUs (Iris Xe).
+        string key = $"{Mathf.RoundToInt(color.r * 255)}_{Mathf.RoundToInt(color.g * 255)}_{Mathf.RoundToInt(color.b * 255)}_{Mathf.RoundToInt(color.a * 255)}_{transparent}_{additive}";
+        if (materialCache.TryGetValue(key, out Material cached) && cached != null)
         {
-            targetShader = Shader.Find("Standard");
+            return cached;
         }
+
+        Shader targetShader = cachedSpellShader != null
+            ? cachedSpellShader
+            : (Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
 
         Material mat = new Material(targetShader);
 
         if (transparent)
         {
-            // Set up transparent URP properties
             mat.SetFloat("_Surface", 1); // Transparent
             mat.SetFloat("_Blend", additive ? 1 : 0); // Additive = 1, Alpha = 0
             mat.SetOverrideTag("RenderType", "Transparent");
-            
-            // Standard Shader compatibility fallback settings
+
             mat.SetInt("_SrcBlend", (int)(additive ? UnityEngine.Rendering.BlendMode.One : UnityEngine.Rendering.BlendMode.SrcAlpha));
             mat.SetInt("_DstBlend", (int)(additive ? UnityEngine.Rendering.BlendMode.One : UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha));
             mat.SetInt("_ZWrite", 0);
@@ -106,11 +128,10 @@ public class SpellEffectsManager : MonoBehaviour
 
         mat.SetColor("_BaseColor", color);
         mat.SetColor("_Color", color);
-
-        // Turn on Emission for extreme Donghua glow
         mat.EnableKeyword("_EMISSION");
         mat.SetColor("_EmissionColor", color * 2.5f);
 
+        materialCache[key] = mat;
         return mat;
     }
 
@@ -131,22 +152,23 @@ public class SpellEffectsManager : MonoBehaviour
             col.isTrigger = true;
         }
 
-        // Apply orange glowing material
+        // Apply orange glowing material (shared cached material)
         Renderer ren = fireball.GetComponent<Renderer>();
-        ren.material = CreateSpellMaterial(fireColor, true, true);
+        ren.sharedMaterial = CreateSpellMaterial(fireColor, true, true);
 
-        // Add Light component inside
+        // Add Light component inside (no shadow map for iGPU efficiency)
         Light light = fireball.AddComponent<Light>();
         light.color = fireColor;
         light.range = 8f * intensity;
         light.intensity = 3f * intensity;
+        light.shadows = LightShadows.None;
 
         // Add Trail
         TrailRenderer trail = fireball.AddComponent<TrailRenderer>();
         trail.startWidth = 0.5f * intensity;
         trail.endWidth = 0f;
         trail.time = 0.4f;
-        trail.material = CreateSpellMaterial(fireColor, true, true);
+        trail.sharedMaterial = CreateSpellMaterial(fireColor, true, true);
         
         // Gradient color for trail
         Gradient gradient = new Gradient();
@@ -439,7 +461,7 @@ public class SpellEffectsManager : MonoBehaviour
 
     private void SpawnEarthquake(Vector3 origin, float intensity)
     {
-        // 1. Trigger camera shake
+        // 1. Trigger camera shake (re-triggerable on every cast)
         Camera mainCam = Camera.main;
         if (mainCam != null)
         {
@@ -448,8 +470,7 @@ public class SpellEffectsManager : MonoBehaviour
             {
                 shake = mainCam.gameObject.AddComponent<CameraShake>();
             }
-            shake.duration = 1.0f;
-            shake.magnitude = 0.25f * intensity;
+            shake.TriggerShake(1.0f, 0.25f * intensity);
         }
 
         // 2. Spawn rising rock chunks
@@ -521,12 +542,10 @@ public class ProjectileMovement : MonoBehaviour
             if (spark.TryGetComponent<Collider>(out Collider col)) Destroy(col);
             
             Renderer ren = spark.GetComponent<Renderer>();
-            Material mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            if (mat.shader == null) mat.shader = Shader.Find("Standard");
-            mat.SetColor("_BaseColor", burstColor);
-            mat.EnableKeyword("_EMISSION");
-            mat.SetColor("_EmissionColor", burstColor * 3f);
-            ren.material = mat;
+            if (SpellEffectsManager.Instance != null)
+            {
+                ren.sharedMaterial = SpellEffectsManager.Instance.CreateSpellMaterial(burstColor, true, true);
+            }
 
             // Add simple force movement outwards
             spark.AddComponent<SparkBehavior>().velocity = Random.insideUnitSphere * Random.Range(6f, 12f);
@@ -858,6 +877,7 @@ public class FormationAnimator : MonoBehaviour
 
 /// <summary>
 /// Screenshake script applied temporarily to the Main Camera.
+/// Supports repeated casts via TriggerShake().
 /// </summary>
 public class CameraShake : MonoBehaviour
 {
@@ -865,11 +885,26 @@ public class CameraShake : MonoBehaviour
     public float magnitude = 0.2f;
 
     private Vector3 originalPos;
+    private bool hasOriginalPos = false;
+    private Coroutine activeRoutine;
 
-    private void OnEnable()
+    public void TriggerShake(float dur, float mag)
     {
-        originalPos = transform.localPosition;
-        StartCoroutine(Shake());
+        if (!hasOriginalPos)
+        {
+            originalPos = transform.localPosition;
+            hasOriginalPos = true;
+        }
+
+        duration = dur;
+        magnitude = mag;
+
+        if (activeRoutine != null)
+        {
+            StopCoroutine(activeRoutine);
+            transform.localPosition = originalPos;
+        }
+        activeRoutine = StartCoroutine(Shake());
     }
 
     private IEnumerator Shake()
@@ -879,13 +914,14 @@ public class CameraShake : MonoBehaviour
         {
             float x = Random.Range(-1f, 1f) * magnitude;
             float y = Random.Range(-1f, 1f) * magnitude;
-            
+
             transform.localPosition = originalPos + new Vector3(x, y, 0f);
             elapsed += Time.deltaTime;
             yield return null;
         }
 
         transform.localPosition = originalPos;
+        activeRoutine = null;
     }
 }
 

@@ -1,0 +1,19 @@
+{
+  "seq_len": 30,
+  "input_dim": 8,
+  "hidden_dim": 32,
+  "class_map": {
+    "0": "swipe_left",
+    "1": "swipe_right",
+    "2": "swipe_up",
+    "3": "swipe_down",
+    "4": "slash_up",
+    "5": "slash_down",
+    "6": "zoom_in",
+    "7": "zoom_out",
+    "8": "rotate_cw",
+    "9": "rotate_ccw",
+    "10": "circle_motion",
+    "11": "spiral_motion"
+  }
+}

@@ -1,9 +1,10 @@
 """
-SymbiotixEngine - Webcam Gesture Capture Module
+SymbiotixEngine - Webcam Gesture Capture Module (MediaPipe Tasks API)
 
-Captures hand gesture data using OpenCV and MediaPipe Hands.
-Tracks up to 2 hands with 21 landmarks each, records per-frame
-landmark data, and saves structured JSON files for downstream processing.
+Captures hand gesture data using OpenCV and MediaPipe Tasks HandLandmarker.
+Supports both LIVE_STREAM (asynchronous, non-blocking for real-time inference)
+and VIDEO (synchronous, deterministic for dataset recording) modes.
+Compatible with mediapipe 0.10.30+ (where mp.solutions was removed).
 
 Controls:
     r - Start recording gesture
@@ -11,7 +12,7 @@ Controls:
     q - Quit application
 
 Usage:
-    python webcam_capture.py
+    python backend/capture/webcam_capture.py
 """
 
 import cv2
@@ -20,7 +21,8 @@ import json
 import os
 import time
 import sys
-from typing import TypedDict, List, Any
+import threading
+from typing import TypedDict, List, Any, Optional
 
 class LandmarkDict(TypedDict):
     id: int
@@ -41,7 +43,6 @@ class HandDataDict(TypedDict):
 
 # ─────────────────────────── Path Configuration ───────────────────────────
 
-# Add project root to sys.path to allow importing 'backend' when run as a script
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 
@@ -49,38 +50,123 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from backend.capture.sequence_buffer import SequenceBuffer
+import backend.config as config
 
 
 # ─────────────────────────── Constants ───────────────────────────
 
-CAMERA_INDEX = 0
-CAMERA_WIDTH = 1920
-CAMERA_HEIGHT = 1080
-MIN_DETECTION_CONFIDENCE = 0.7
-MIN_TRACKING_CONFIDENCE = 0.7
-MAX_NUM_HANDS = 2
+CAMERA_INDEX = config.CAMERA_INDEX
+CAMERA_WIDTH = config.FRAME_WIDTH
+CAMERA_HEIGHT = config.FRAME_HEIGHT
+MIN_DETECTION_CONFIDENCE = config.MIN_DETECTION_CONFIDENCE
+MIN_PRESENCE_CONFIDENCE = config.MIN_PRESENCE_CONFIDENCE
+MIN_TRACKING_CONFIDENCE = config.MIN_TRACKING_CONFIDENCE
+MAX_NUM_HANDS = config.MAX_HANDS
 
 DATA_RAW_DIR = os.path.join(PROJECT_ROOT, "data", "raw")
-
 VALID_HANDS = ("left", "right", "both")
 VALID_SPEEDS = ("slow", "medium", "fast")
+
+# Standard 21-landmark MediaPipe Hand skeleton connections (no mp.solutions dependency)
+HAND_CONNECTIONS = (
+    (0, 1), (1, 2), (2, 3), (3, 4),          # Thumb
+    (0, 5), (5, 6), (6, 7), (7, 8),          # Index
+    (5, 9), (9, 10), (10, 11), (11, 12),     # Middle
+    (9, 13), (13, 14), (14, 15), (15, 16),   # Ring
+    (13, 17), (0, 17), (17, 18), (18, 19), (19, 20),  # Pinky + Palm base
+)
+
+
+# ─────────────────────────── MediaPipe Tasks Wrapper ───────────────────────────
+
+class HandLandmarkerWrapper:
+    """
+    Clean wrapper around MediaPipe Tasks HandLandmarker supporting both
+    LIVE_STREAM (async non-blocking) and VIDEO (synchronous) modes.
+    """
+
+    def __init__(
+        self,
+        model_path: Optional[str] = None,
+        max_num_hands: int = MAX_NUM_HANDS,
+        min_detection_confidence: float = MIN_DETECTION_CONFIDENCE,
+        min_presence_confidence: float = MIN_PRESENCE_CONFIDENCE,
+        min_tracking_confidence: float = MIN_TRACKING_CONFIDENCE,
+        live_stream: bool = False,
+    ) -> None:
+        self.model_path = model_path or config.HAND_LANDMARKER_MODEL_PATH
+        if not os.path.exists(self.model_path):
+            raise FileNotFoundError(
+                f"MediaPipe HandLandmarker model not found at: {self.model_path}\n"
+                "Download float16/1/hand_landmarker.task into backend/models/hand_landmarker.task."
+            )
+
+        self.live_stream = live_stream
+        self._lock = threading.Lock()
+        self._latest_result: Any = None
+        self._last_timestamp_ms: int = 0
+
+        BaseOptions = mp.tasks.BaseOptions
+        HandLandmarker = mp.tasks.vision.HandLandmarker
+        HandLandmarkerOptions = mp.tasks.vision.HandLandmarkerOptions
+        VisionRunningMode = mp.tasks.vision.RunningMode
+
+        if live_stream:
+            options = HandLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=self.model_path),
+                running_mode=VisionRunningMode.LIVE_STREAM,
+                num_hands=max_num_hands,
+                min_hand_detection_confidence=min_detection_confidence,
+                min_hand_presence_confidence=min_presence_confidence,
+                min_tracking_confidence=min_tracking_confidence,
+                result_callback=self._on_live_result,
+            )
+        else:
+            options = HandLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=self.model_path),
+                running_mode=VisionRunningMode.VIDEO,
+                num_hands=max_num_hands,
+                min_hand_detection_confidence=min_detection_confidence,
+                min_hand_presence_confidence=min_presence_confidence,
+                min_tracking_confidence=min_tracking_confidence,
+            )
+
+        self._landmarker = HandLandmarker.create_from_options(options)
+
+    def _on_live_result(self, result: Any, output_image: Any, timestamp_ms: int) -> None:
+        with self._lock:
+            self._latest_result = result
+
+    def _next_timestamp_ms(self) -> int:
+        ts = int(time.monotonic() * 1000)
+        if ts <= self._last_timestamp_ms:
+            ts = self._last_timestamp_ms + 1
+        self._last_timestamp_ms = ts
+        return ts
+
+    def process(self, bgr_frame: Any) -> Any:
+        """Process a BGR OpenCV frame and return the latest HandLandmarkerResult."""
+        rgb_frame = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+        ts = self._next_timestamp_ms()
+
+        if self.live_stream:
+            self._landmarker.detect_async(mp_image, ts)
+            with self._lock:
+                return self._latest_result
+        else:
+            return self._landmarker.detect_for_video(mp_image, ts)
+
+    def close(self) -> None:
+        if self._landmarker is not None:
+            self._landmarker.close()
+            self._landmarker = None
 
 
 # ─────────────────────────── Camera Setup ───────────────────────────
 
-def initialize_camera(index=CAMERA_INDEX):
-    """Open the webcam and attempt to set 1080p resolution.
-
-    Args:
-        index: Camera device index (default 0).
-
-    Returns:
-        cv2.VideoCapture object.
-
-    Raises:
-        RuntimeError: If the camera cannot be opened.
-    """
-    import sys
+def initialize_camera(index: int = CAMERA_INDEX, width: int = CAMERA_WIDTH, height: int = CAMERA_HEIGHT):
+    """Open the webcam at an efficient resolution (default 640x480)."""
     if sys.platform == "win32":
         cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
         if not cap.isOpened():
@@ -94,9 +180,11 @@ def initialize_camera(index=CAMERA_INDEX):
             "Check that a webcam is connected and not in use by another application."
         )
 
-    # Attempt 1080p — camera will fall back to its best supported resolution
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv2.CAP_PROP_FPS, config.TARGET_CV_FPS)
+    # Minimize internal OpenCV frame queue to eliminate capture latency
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -107,126 +195,93 @@ def initialize_camera(index=CAMERA_INDEX):
 
 # ─────────────────────────── MediaPipe Setup ───────────────────────────
 
-def initialize_hands():
-    """Create and return a configured MediaPipe Hands instance.
+def initialize_hands(live_stream: bool = False):
+    """Create and return a configured HandLandmarkerWrapper.
 
     Returns:
-        Tuple of (mp_hands.Hands instance, mp_drawing, mp_hands module).
+        Tuple of (HandLandmarkerWrapper, None, HAND_CONNECTIONS) for backward compatibility.
     """
-    mp_hands = mp.solutions.hands
-    mp_drawing = mp.solutions.drawing_utils
-
-    hands = mp_hands.Hands(
-        static_image_mode=False,
-        max_num_hands=MAX_NUM_HANDS,
-        min_detection_confidence=MIN_DETECTION_CONFIDENCE,
-        min_tracking_confidence=MIN_TRACKING_CONFIDENCE,
-    )
-
-    print("[INFO] MediaPipe Hands initialized")
-    return hands, mp_drawing, mp_hands
+    wrapper = HandLandmarkerWrapper(live_stream=live_stream)
+    mode_label = "LIVE_STREAM" if live_stream else "VIDEO"
+    print(f"[INFO] MediaPipe Tasks HandLandmarker initialized ({mode_label} mode)")
+    return wrapper, None, HAND_CONNECTIONS
 
 
 # ─────────────────────────── Frame Processing ───────────────────────────
 
-def process_frame(frame, hands):
-    """Run MediaPipe hand detection on a single BGR frame.
-
-    Args:
-        frame: BGR image from OpenCV.
-        hands: MediaPipe Hands instance.
-
-    Returns:
-        MediaPipe results object.
-    """
-    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    rgb_frame.flags.writeable = False
-    results = hands.process(rgb_frame)
-    rgb_frame.flags.writeable = True
-    return results
+def process_frame(frame, hands: HandLandmarkerWrapper):
+    """Run MediaPipe hand detection on a single BGR frame."""
+    return hands.process(frame)
 
 
 def extract_landmarks(results: Any) -> List[HandDataDict]:
-    """Extract landmark data from MediaPipe results.
+    """Extract wrist-relative landmark data + absolute wrist coords from HandLandmarkerResult."""
+    if results is None:
+        return []
 
-    Produces a list of dicts, one per detected hand, each containing
-    the hand label and 21 landmarks with normalized coordinates.
+    hand_landmarks_list = getattr(results, "hand_landmarks", None)
+    handedness_list = getattr(results, "handedness", None)
 
-    Args:
-        results: MediaPipe detection results.
-
-    Returns:
-        List of dicts with keys: hand, landmarks.
-        Empty list if no hands detected.
-    """
-    if not results.multi_hand_landmarks or not results.multi_handedness:
+    if not hand_landmarks_list or not handedness_list:
         return []
 
     hands_data: List[HandDataDict] = []
 
-    for hand_landmarks, handedness in zip(
-        results.multi_hand_landmarks, results.multi_handedness
-    ):
-        # MediaPipe labels are mirrored (Classification label "Right" means
-        # the user's right hand when facing the camera).
-        label = handedness.classification[0].label.lower()
+    for hand_landmarks, handedness in zip(hand_landmarks_list, handedness_list):
+        # MediaPipe Tasks handedness category_name is "Left" or "Right"
+        label = handedness[0].category_name.lower() if handedness else "right"
 
-        wrist_lm = hand_landmarks.landmark[0]
+        wrist_lm = hand_landmarks[0]
 
         landmarks: List[LandmarkDict] = []
-        for idx, lm in enumerate(hand_landmarks.landmark):
+        for idx, lm in enumerate(hand_landmarks):
             landmarks.append({
                 "id": idx,
-                "x": round(lm.x - wrist_lm.x, 6),
-                "y": round(lm.y - wrist_lm.y, 6),
-                "z": round(lm.z - wrist_lm.z, 6),
+                "x": round(float(lm.x - wrist_lm.x), 6),
+                "y": round(float(lm.y - wrist_lm.y), 6),
+                "z": round(float(lm.z - wrist_lm.z), 6),
             })
 
         hands_data.append({
             "hand": label,
             "landmarks": landmarks,
             "wrist_absolute": {
-                "x": round(wrist_lm.x, 6),
-                "y": round(wrist_lm.y, 6),
-                "z": round(wrist_lm.z, 6)
-            }
+                "x": round(float(wrist_lm.x), 6),
+                "y": round(float(wrist_lm.y), 6),
+                "z": round(float(wrist_lm.z), 6),
+            },
         })
 
     return hands_data
 
 
-
-def draw_landmarks(frame, results, mp_drawing, mp_hands):
-    """Draw detected hand landmarks and connections on the frame.
-
-    Args:
-        frame: BGR image to draw on (modified in-place).
-        results: MediaPipe detection results.
-        mp_drawing: MediaPipe drawing utilities module.
-        mp_hands: MediaPipe hands module (for connection spec).
-    """
-    if not results.multi_hand_landmarks:
+def draw_landmarks(frame, results, mp_drawing=None, mp_hands=None):
+    """Draw detected hand landmarks and connections directly with OpenCV."""
+    if results is None:
         return
 
-    for hand_landmarks in results.multi_hand_landmarks:
-        mp_drawing.draw_landmarks(
-            frame,
-            hand_landmarks,
-            mp_hands.HAND_CONNECTIONS,
-            mp_drawing.DrawingSpec(color=(0, 255, 0), thickness=2, circle_radius=3),
-            mp_drawing.DrawingSpec(color=(255, 255, 255), thickness=2),
-        )
+    hand_landmarks_list = getattr(results, "hand_landmarks", None)
+    if not hand_landmarks_list:
+        return
+
+    h, w = frame.shape[:2]
+    connections = mp_hands if isinstance(mp_hands, (tuple, list)) else HAND_CONNECTIONS
+
+    for hand_landmarks in hand_landmarks_list:
+        pts = [(int(lm.x * w), int(lm.y * h)) for lm in hand_landmarks]
+
+        for start_idx, end_idx in connections:
+            if start_idx < len(pts) and end_idx < len(pts):
+                cv2.line(frame, pts[start_idx], pts[end_idx], (230, 230, 230), 2, cv2.LINE_AA)
+
+        for px, py in pts:
+            cv2.circle(frame, (px, py), 3, (0, 255, 128), -1, cv2.LINE_AA)
 
 
 # ─────────────────────────── Recording & Saving ───────────────────────────
 
 def get_recording_metadata():
-    """Prompt the user for recording metadata via terminal input.
-
-    Returns:
-        Dict with keys: username, gesture_name, hand_used, speed_label.
-        Returns None if the user cancels (empty username).
-    """
+    """Prompt the user for recording metadata via terminal input."""
     print("\n" + "=" * 50)
     print("  SAVE RECORDING")
     print("=" * 50)
@@ -260,17 +315,7 @@ def get_recording_metadata():
 
 
 def save_recording(frames_data, metadata):
-    """Save recorded frames data as a formatted JSON file.
-
-    Output path: data/raw/<username>/<gesture_name>/<hand>_<speed>_<timestamp>.json
-
-    Args:
-        frames_data: List of per-frame dicts (timestamp, hand, landmarks).
-        metadata: Dict from get_recording_metadata().
-
-    Returns:
-        Path to the saved file, or None on failure.
-    """
+    """Save recorded frames data as a formatted JSON file."""
     if not frames_data:
         print("[WARN] No frame data to save.")
         return None
@@ -283,9 +328,7 @@ def save_recording(frames_data, metadata):
     os.makedirs(output_dir, exist_ok=True)
 
     timestamp_str = str(int(time.time()))
-    filename = (
-        f"{metadata['hand_used']}_{metadata['speed_label']}_{timestamp_str}.json"
-    )
+    filename = f"{metadata['hand_used']}_{metadata['speed_label']}_{timestamp_str}.json"
     filepath = os.path.join(output_dir, filename)
 
     output_payload = {
@@ -313,43 +356,30 @@ def save_recording(frames_data, metadata):
 # ─────────────────────────── HUD Overlay ───────────────────────────
 
 def draw_hud(frame, is_recording, frame_count):
-    """Draw heads-up display info on the preview frame.
-
-    Args:
-        frame: BGR image to draw on (modified in-place).
-        is_recording: Whether recording is active.
-        frame_count: Number of frames recorded so far.
-    """
+    """Draw heads-up display info on the preview frame."""
     h, w = frame.shape[:2]
-
-    # Status bar background
     cv2.rectangle(frame, (0, 0), (w, 40), (30, 30, 30), -1)
-
-    # Title
     cv2.putText(
         frame, "SymbiotixEngine Capture",
-        (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 1,
+        (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (200, 200, 200), 1,
     )
-
-    # Controls hint
     cv2.putText(
         frame, "R:Record  S:Stop  Q:Quit",
-        (w - 320, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (180, 180, 180), 1,
+        (w - 280, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 180, 180), 1,
     )
 
     if is_recording:
-        # Red recording indicator
-        cv2.circle(frame, (w - 340, 22), 8, (0, 0, 255), -1)
+        cv2.circle(frame, (w - 300, 22), 7, (0, 0, 255), -1)
         cv2.putText(
-            frame, f"REC  Frames: {frame_count}",
-            (w - 325, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2,
+            frame, f"REC {frame_count}",
+            (w - 380, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2,
         )
 
 
 # ─────────────────────────── Main Loop ───────────────────────────
 
 def main():
-    """Main application loop: capture → detect → display → record."""
+    """Main application loop: capture -> detect -> display -> record."""
     print("=" * 50)
     print("  SymbiotixEngine — Webcam Gesture Capture")
     print("=" * 50)
@@ -364,10 +394,9 @@ def main():
 
     try:
         cap = initialize_camera()
-        hands, mp_drawing, mp_hands = initialize_hands()
+        hands, mp_drawing, mp_hands = initialize_hands(live_stream=False)
 
         is_recording = False
-        # Use SequenceBuffer instead of a raw list to store captured frames
         buffer = SequenceBuffer()
 
         while True:
@@ -376,16 +405,10 @@ def main():
                 print("[ERROR] Failed to read frame from camera.")
                 break
 
-            # Flip horizontally for a mirror-view experience
             frame = cv2.flip(frame, 1)
-
-            # Process hand detection
             results = process_frame(frame, hands)
-
-            # Draw landmarks on preview
             draw_landmarks(frame, results, mp_drawing, mp_hands)
 
-            # Record if active
             if is_recording:
                 hand_data_list = extract_landmarks(results)
                 for hand_data in hand_data_list:
@@ -393,38 +416,27 @@ def main():
                         "timestamp": round(time.time(), 4),
                         "hand": hand_data["hand"],
                         "landmarks": hand_data["landmarks"],
+                        "wrist_absolute": hand_data["wrist_absolute"],
                     }
-                    # Add each frame dict into the SequenceBuffer
                     buffer.add_frame(frame_record)
 
-            # Draw HUD overlay
             draw_hud(frame, is_recording, len(buffer))
-
-            # Show preview
             cv2.imshow("SymbiotixEngine Capture", frame)
 
-            # Handle keypresses (1ms wait for smooth preview)
             key = cv2.waitKey(1) & 0xFF
-
             if key == ord("r") and not is_recording:
                 is_recording = True
-                buffer.clear()  # Ensure the buffer is empty before a new recording
+                buffer.clear()
                 print("[INFO] Recording started — perform your gesture now.")
-
             elif key == ord("s") and is_recording:
                 is_recording = False
                 print(f"[INFO] Recording stopped — {len(buffer)} frames captured.")
-
                 metadata = get_recording_metadata()
                 if metadata:
-                    # Retrieve the full sequence and pass it to the save function
                     save_recording(buffer.get_sequence(), metadata)
                 else:
                     print("[INFO] Recording discarded.")
-
-                # Always clear the buffer after stopping, whether saved or not
                 buffer.clear()
-
             elif key == ord("q"):
                 print("[INFO] Quitting...")
                 break
@@ -438,18 +450,15 @@ def main():
         print(f"[ERROR] Unexpected error: {e}")
         sys.exit(1)
     finally:
-        # Graceful cleanup
         if hands:
             hands.close()
-            print("[INFO] MediaPipe Hands released.")
+            print("[INFO] MediaPipe HandLandmarker released.")
         if cap and cap.isOpened():
             cap.release()
             print("[INFO] Camera released.")
         cv2.destroyAllWindows()
         print("[INFO] All windows closed. Goodbye!")
 
-
-# ─────────────────────────── Entry Point ───────────────────────────
 
 if __name__ == "__main__":
     main()

@@ -1,19 +1,24 @@
 # SymbiotixEngine Python Dependencies
-# NOTE: Use Python 3.10, 3.11, or 3.12. Python 3.13+ is NOT supported yet.
+# Recommended: Python 3.10, 3.11, or 3.12
 
-mediapipe>=0.10.13
-numpy<2.0.0
-protobuf>=3.20.0,<5.0.0
+# Core Computer Vision & Tracking (MediaPipe Tasks HandLandmarker API)
+mediapipe>=0.10.30
+opencv-python>=4.9.0
+numpy>=1.26.0,<2.0.0
+scipy>=1.11.0
+
+# Networking & API Server
 fastapi>=0.104.0
 uvicorn[standard]>=0.24.0
-opencv-python
-scipy
-torch
-scikit-learn
-websockets
-python-multipart
-pydantic
-arcade
-moderngl
-pygame
+websockets>=12.0
+pydantic>=2.0.0
+python-multipart>=0.0.9
 
+# Training & Evaluation (Not imported during live inference)
+torch>=2.0.0
+scikit-learn>=1.3.0
+
+# Optional Audio & 2D VFX Visualizer
+pygame>=2.5.0
+arcade>=2.6.17
+moderngl>=5.8.0

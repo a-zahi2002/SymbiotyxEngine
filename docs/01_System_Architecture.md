@@ -1,31 +1,25 @@
 # System Architecture Overview
 
-## Introduction
-The **Symbiotix Engine** is designed as a real-time, cross-platform gesture recognition pipeline. It acts as a bridge between computer vision-based human-computer interaction (HCI) and 3D application environments (specifically Unity). 
+## Overview
+**SymbiotixEngine** is a real-time multimodal HCI and Cultivation Gesture Magic engine connecting a Python computer-vision backend with a Unity 6 (URP) 3D frontend (**AetherUI**).
 
-## High-Level Architecture
-The system is divided into two primary environments:
-1. **The Python Backend (Server & Computer Vision)**
-2. **The Unity Frontend (AetherUI Client)**
+## Single-Process, Zero-IPC Backend (`start.py`)
+To eliminate HTTP-per-frame overhead and keep CPU/GPU usage within a laptop's shared thermal envelope (e.g., Intel Core i7-1185G7 + Iris Xe):
+1. **Background WebSocket Thread** (`backend/server/websocket_server.py`): FastAPI + Uvicorn runs in a lightweight daemon thread listening on `ws://localhost:8000/ws`.
+2. **Main-Thread CV & Inference Loop** (`backend/server/inference_runner.py`):
+   - **Capture**: OpenCV at `640×480 @ 30 FPS` (`CAP_DSHOW` on Windows, `BUFFERSIZE=1`).
+   - **Tracking**: MediaPipe Tasks `HandLandmarker` (`RunningMode.LIVE_STREAM` with `backend/models/hand_landmarker.task`).
+   - **Smoothing**: One-Euro 3D landmark filter (`backend/filters/one_euro_filter.py`) + 3-frame mudra consensus smoother.
+   - **Recognition Engines**:
+     - Static 11-Mudra palm-normalized geometric engine (`backend/core/gesture_engine.py`).
+     - Hybrid Dynamic Gesture Engine (`backend/gestures/dynamic_gesture_engine.py`) fusing kinematic rules with a compact pure-NumPy 1-layer GRU (`backend/models/gesture_model.npz`, < 0.2 ms CPU inference, zero PyTorch runtime overhead).
+     - $1 2D Rune Recognizer (`backend/runes/dollar_one_recognizer.py`).
+     - Dual-Hand Engine (`backend/dual_hand/dual_hand_engine.py`) & Combo Engine (`backend/combos/combo_engine.py`).
+   - **Intensity & Qi State Machine**: Wrist-absolute velocity (`backend/intensity/intensity_analysis.py`) drives live intensity and `SpellEngine` (`IDLE → PREPARING → GATHERING_QI → CHARGING → CASTING → COOLDOWN`) via `EventBus`.
+   - **Direct Dispatch**: Events broadcast directly via `broadcast_sync()` (`asyncio.run_coroutine_threadsafe`) with < 1 ms latency.
 
-### 1. Python Backend
-The backend is responsible for all heavy lifting regarding hardware interaction, computer vision, and machine learning inference. It operates entirely off-screen to provide a seamless interface.
-- **Hardware Capture:** Interfaces with connected webcams using OpenCV to extract raw video frames.
-- **Feature Extraction:** Utilizes Google's MediaPipe framework to detect and track 21 discrete hand landmarks in 3D space.
-- **Temporal Buffering:** A custom `SequenceBuffer` class stores these landmarks over time, allowing the system to recognize motion over a sequence of frames rather than static poses.
-- **Inference & Processing:** Calculates live tracking intensity based on hand proximity and prepares temporal data for the PyTorch gesture classification model.
-- **WebSocket Server:** A FastAPI asynchronous server broadcasts JSON payloads containing the recognized `command` and its `intensity` to any connected clients.
-
-### 2. Unity Frontend (AetherUI)
-The frontend serves as the visual and interactive layer of the application, rendering the HCI feedback in a 3D space.
-- **Networking (`CommandReceiver`):** A NativeWebSocket client that establishes a persistent connection to the Python backend (`ws://localhost:8000/ws`). It handles reconnects, JSON parsing, and background processing.
-- **Visual Feedback (`OrbEffects`):** A physical translation layer that maps discrete string commands (e.g., `"swipe_right"`) and float intensities into physical 3D transforms, particle bursts, and HDR emissive material changes.
-
-## Data Flow Diagram
-1. User performs a gesture in front of the Webcam.
-2. OpenCV captures the frame -> MediaPipe extracts 21x (x,y,z) coordinates.
-3. Coordinates are buffered; if the hand is active, "tracking" data is streamed.
-4. If a gesture completes (hand goes idle), the sequence is passed to the ML Model (currently mocked).
-5. FastApi broadcasts: `{"command": "swipe_left", "intensity": 2.5}`.
-6. Unity `CommandReceiver` catches the JSON and routes it to `OrbEffects`.
-7. `OrbEffects` translates the gesture into localized 3D spatial movement and dynamic VFX.
+## Unity 6 Frontend (`unity/AetherUI`)
+- **`CommandReceiver.cs`**: NativeWebSocket client on `BackendReceiver` with auto-reconnect, `Application.runInBackground = true`, and 60 FPS frame pacing (`Application.targetFrameRate = 60`).
+- **`OrbEffects.cs`**: Smoothly tracks hand coordinates, drives HDR emission via `MaterialPropertyBlock`, holds spell colors on cast, and delegates to `SpellEffectsManager`.
+- **`SpellEffectsManager.cs`**: Procedural 3D VFX for all 10 cultivation spells using cached shared materials and re-triggerable `CameraShake`.
+- **`CultivationHUD.cs`**: Zero-asset runtime overlay displaying connection status, mudra, Qi energy bar, active/cast spell, and FPS (`H` to toggle).

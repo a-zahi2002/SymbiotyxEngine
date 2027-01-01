@@ -1,23 +1,37 @@
 """
 config.py
 ---------
-Centralized configuration file for the SymbiotixEngine backend.
-Contains constants used across the camera, tracking, and processing modules.
+Centralized configuration for the SymbiotixEngine backend.
+Tuned for low-latency, thermally efficient execution on laptop CPUs (e.g., Intel i7-1185G7 + Iris Xe).
 """
 
-# The system index for the webcam (usually 0 for built-in, 1+ for external)
+import os
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+# Webcam settings (640x480 cuts pixel processing by ~67% vs 720p with zero MediaPipe accuracy loss)
 CAMERA_INDEX = 0
+FRAME_WIDTH = 640
+FRAME_HEIGHT = 480
+TARGET_CV_FPS = 30
 
-# Desired frame resolution for the camera capture
-# Note: The actual resolution depends on hardware support
-FRAME_WIDTH = 1280
-FRAME_HEIGHT = 720
-
-# The maximum number of hands to detect and track concurrently
+# Hand tracking settings (MediaPipe Tasks HandLandmarker)
 MAX_HANDS = 2
+MIN_DETECTION_CONFIDENCE = 0.65
+MIN_PRESENCE_CONFIDENCE = 0.60
+MIN_TRACKING_CONFIDENCE = 0.60
 
-# Minimum confidence value ([0.0, 1.0]) for hand detection to be considered successful
-MIN_DETECTION_CONFIDENCE = 0.5
+# Model paths
+HAND_LANDMARKER_MODEL_PATH = os.path.join(PROJECT_ROOT, "backend", "models", "hand_landmarker.task")
+NPZ_GESTURE_MODEL_PATH = os.path.join(PROJECT_ROOT, "backend", "models", "gesture_model.npz")
+ONNX_GESTURE_MODEL_PATH = os.path.join(PROJECT_ROOT, "backend", "models", "gesture_model.onnx")
+ONNX_CLASS_MAP_PATH = os.path.join(PROJECT_ROOT, "backend", "models", "gesture_classes.json")
+PYTORCH_GESTURE_MODEL_PATH = os.path.join(PROJECT_ROOT, "backend", "models", "gesture_model.pth")
 
-# Minimum confidence value ([0.0, 1.0]) for hand tracking to be considered successful
-MIN_TRACKING_CONFIDENCE = 0.5
+# Server settings
+WS_HOST = "0.0.0.0"
+WS_PORT = 8000
+
+# Optional subsystems (kept lightweight for laptop shared-TDP headroom)
+ENABLE_AUDIO_DEFAULT = True
+ENABLE_VFX2D_DEFAULT = False

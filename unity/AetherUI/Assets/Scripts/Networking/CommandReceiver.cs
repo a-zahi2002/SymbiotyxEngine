@@ -3,7 +3,7 @@ using NativeWebSocket;
 using System;
 
 /// <summary>
-/// Represents a command sent from the backend to Unity.
+/// Represents a real-time command payload sent from the Python backend to Unity.
 /// </summary>
 [Serializable]
 public class GestureCommand
@@ -14,7 +14,9 @@ public class GestureCommand
     public string dynamic_gesture;
     public string rune;
     public string spell;
+    public string active_spell;
     public string state;
+    public float qi_level;
     public float velocity;
     public float confidence;
     public float hand_x;
@@ -24,10 +26,8 @@ public class GestureCommand
 }
 
 /// <summary>
-/// Receives commands from backend WebSocket server and forwards intensity to OrbEffects.
-/// 
-/// SETUP: Attach this script to any GameObject in your scene.
-/// It will automatically find the "GestureOrb" by name and add OrbEffects if missing.
+/// Receives commands from the backend WebSocket server and forwards them to OrbEffects
+/// and CultivationHUD. Optimized with 60 FPS frame pacing for shared-TDP laptop GPUs.
 /// </summary>
 public class CommandReceiver : MonoBehaviour
 {
@@ -38,6 +38,7 @@ public class CommandReceiver : MonoBehaviour
     public GameObject gestureOrb;
 
     private OrbEffects orbEffects;
+    private CultivationHUD hud;
 
     [Header("Connection Settings")]
     [Tooltip("Backend WebSocket URL. Default: ws://localhost:8000/ws")]
@@ -46,58 +47,54 @@ public class CommandReceiver : MonoBehaviour
     [Tooltip("Seconds between reconnection attempts if connection fails.")]
     public float reconnectDelay = 3f;
 
+    [Header("Performance (Laptop iGPU Frame Pacing)")]
+    [Tooltip("Caps Unity frame rate so integrated GPUs (e.g. Intel Iris Xe) do not starve Python CV.")]
+    public int targetFrameRate = 60;
+
+    public bool IsConnected { get; private set; } = false;
+    public GestureCommand LastCommand { get; private set; }
+
     private bool isConnecting = false;
 
     void Awake()
     {
-        // Prevent Unity from freezing when the Python webcam window is focused
+        // Keep networking active when the Python camera window has focus
         Application.runInBackground = true;
-        
+
+        // Cap frame rate to preserve shared CPU+iGPU thermal headroom
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = targetFrameRate;
+
         FindAndSetupOrb();
+        SetupHUD();
     }
 
-    /// <summary>
-    /// Finds the GestureOrb and ensures OrbEffects is attached.
-    /// </summary>
+    private void SetupHUD()
+    {
+        hud = FindFirstObjectByType<CultivationHUD>();
+        if (hud == null)
+        {
+            hud = gameObject.AddComponent<CultivationHUD>();
+        }
+        hud.BindReceiver(this);
+    }
+
     private void FindAndSetupOrb()
     {
-        // Step 1: Find the GestureOrb if not assigned via Inspector
         if (gestureOrb == null)
         {
-            Debug.Log("[CommandReceiver] gestureOrb not assigned in Inspector, searching by name...");
             gestureOrb = GameObject.Find("GestureOrb");
-
             if (gestureOrb == null)
             {
-                Debug.LogError(
-                    "[CommandReceiver] ❌ GestureOrb not found in scene!\n" +
-                    "  → Make sure you have a GameObject named exactly 'GestureOrb' in your Hierarchy.\n" +
-                    "  → Or drag-drop the orb into the 'Gesture Orb' field in the Inspector."
-                );
+                Debug.LogError("[CommandReceiver] GestureOrb not found in scene!");
                 return;
             }
-
-            Debug.Log("[CommandReceiver] ✅ Found GestureOrb by name: " + gestureOrb.name);
-        }
-        else
-        {
-            Debug.Log("[CommandReceiver] ✅ GestureOrb assigned via Inspector: " + gestureOrb.name);
         }
 
-        // Step 2: Get or add the OrbEffects component
         orbEffects = gestureOrb.GetComponent<OrbEffects>();
         if (orbEffects == null)
         {
-            Debug.LogWarning(
-                "[CommandReceiver] ⚠ OrbEffects component not found on " + gestureOrb.name +
-                ". Adding it automatically..."
-            );
             orbEffects = gestureOrb.AddComponent<OrbEffects>();
-            Debug.Log("[CommandReceiver] ✅ OrbEffects component added to " + gestureOrb.name);
-        }
-        else
-        {
-            Debug.Log("[CommandReceiver] ✅ OrbEffects component found on " + gestureOrb.name);
         }
     }
 
@@ -123,22 +120,26 @@ public class CommandReceiver : MonoBehaviour
         websocket.OnOpen += () =>
         {
             if (this == null) return;
-            Debug.Log("[CommandReceiver] ✅ Connected to backend at " + backendUrl);
+            Debug.Log("[CommandReceiver] Connected to backend at " + backendUrl);
+            IsConnected = true;
             isConnecting = false;
         };
 
         websocket.OnError += (e) =>
         {
             if (this == null) return;
-            Debug.LogError("[CommandReceiver] ❌ WebSocket Error: " + e);
+            Debug.LogWarning("[CommandReceiver] WebSocket Error: " + e);
+            IsConnected = false;
             isConnecting = false;
         };
 
         websocket.OnClose += (e) =>
         {
             if (this == null) return;
-            Debug.LogWarning("[CommandReceiver] ⚠ Connection closed. Will attempt reconnect in " + reconnectDelay + "s");
+            Debug.LogWarning("[CommandReceiver] Connection closed. Reconnecting in " + reconnectDelay + "s");
+            IsConnected = false;
             isConnecting = false;
+            CancelInvoke(nameof(TryReconnect));
             Invoke(nameof(TryReconnect), reconnectDelay);
         };
 
@@ -146,8 +147,6 @@ public class CommandReceiver : MonoBehaviour
         {
             if (this == null) return;
             var message = System.Text.Encoding.UTF8.GetString(bytes);
-            Debug.Log("[CommandReceiver] 📩 Received: " + message);
-
             try
             {
                 GestureCommand cmd = JsonUtility.FromJson<GestureCommand>(message);
@@ -166,41 +165,33 @@ public class CommandReceiver : MonoBehaviour
         catch (Exception ex)
         {
             if (this == null) return;
-            Debug.LogError("[CommandReceiver] ❌ Failed to connect: " + ex.Message);
+            Debug.LogWarning("[CommandReceiver] Failed to connect: " + ex.Message);
+            IsConnected = false;
             isConnecting = false;
+            CancelInvoke(nameof(TryReconnect));
             Invoke(nameof(TryReconnect), reconnectDelay);
         }
     }
 
     private async void TryReconnect()
     {
-        Debug.Log("[CommandReceiver] Attempting reconnect...");
+        if (this == null || IsConnected) return;
         await ConnectWebSocket();
     }
 
     void HandleCommand(GestureCommand cmd)
     {
-        if (cmd == null)
-        {
-            Debug.LogWarning("[CommandReceiver] Received null command.");
-            return;
-        }
+        if (cmd == null || gestureOrb == null) return;
 
-        if (gestureOrb == null)
-        {
-            Debug.LogError("[CommandReceiver] GestureOrb reference lost!");
-            return;
-        }
-
-        Debug.Log($"[CommandReceiver] Command: '{cmd.command}' | Intensity: {cmd.intensity:F4} | Spell: '{cmd.spell}' | State: '{cmd.state}'");
+        LastCommand = cmd;
 
         if (orbEffects != null)
         {
             orbEffects.HandleGesture(cmd);
         }
-        else
+        if (hud != null)
         {
-            Debug.LogError("[CommandReceiver] OrbEffects is null — cannot apply gesture effects!");
+            hud.UpdateState(cmd);
         }
     }
 
@@ -213,26 +204,26 @@ public class CommandReceiver : MonoBehaviour
 
     private async void OnApplicationQuit()
     {
+        IsConnected = false;
         if (websocket != null && websocket.State == WebSocketState.Open)
         {
             await websocket.Close();
         }
     }
 
-    /// <summary>
-    /// Editor button to test zoom manually (can be called from Inspector context menu).
-    /// </summary>
-    [ContextMenu("Test Zoom (Intensity 2.0)")]
-    private void TestZoom()
+    [ContextMenu("Test Cast Fireball")]
+    private void TestCastFireball()
     {
-        if (orbEffects != null)
+        HandleCommand(new GestureCommand
         {
-            orbEffects.HandleGesture("zoom_in", 2.0f);
-            Debug.Log("[CommandReceiver] Test zoom triggered with intensity 2.0");
-        }
-        else
-        {
-            Debug.LogError("[CommandReceiver] Cannot test — OrbEffects not found.");
-        }
+            command = "fireball",
+            intensity = 2.0f,
+            gesture = "OPEN_PALM",
+            spell = "FIREBALL",
+            active_spell = "FIREBALL",
+            state = "CASTING",
+            qi_level = 20f,
+            has_hand = false
+        });
     }
 }

@@ -1,16 +1,40 @@
 """
 gesture_engine.py
 -----------------
-Expanded static gesture engine using rotation-invariant geometric rules.
-Identifies 11 mudras from hand landmarks without neural network dependencies.
+Expanded static gesture engine using scale- and rotation-invariant geometric rules.
+Identifies all 11 cultivation mudras from hand landmarks with palm-size normalization
+and optional temporal consensus smoothing to eliminate single-frame flicker.
 """
 
-import math
+from collections import deque, Counter
+
+
+class GestureSmoother:
+    """
+    Lightweight temporal majority-vote filter to prevent single-frame mudra flickering.
+    """
+
+    def __init__(self, window_size: int = 3) -> None:
+        self.window_size = max(1, window_size)
+        self._history: deque[str] = deque(maxlen=self.window_size)
+
+    def smooth(self, gesture: str) -> str:
+        self._history.append(gesture)
+        if len(self._history) < self.window_size:
+            return gesture
+        most_common, count = Counter(self._history).most_common(1)[0]
+        if count >= (self.window_size // 2) + 1:
+            return most_common
+        return gesture
+
+    def reset(self) -> None:
+        self._history.clear()
+
 
 class GestureEngine:
     """
-    Analyzes hand landmarks provided by MediaPipe to detect finger states 
-    and classify basic gestures.
+    Analyzes hand landmarks provided by MediaPipe to detect finger states
+    and classify all 11 static cultivation mudras using palm-normalized thresholds.
     """
 
     def __init__(self) -> None:
@@ -18,7 +42,7 @@ class GestureEngine:
 
     def analyze(self, landmarks: list) -> dict:
         """
-        Processes a list of landmarks to determine which fingers are extended
+        Processes a list of 21 landmarks to determine which fingers are extended
         and classifies the overall static gesture.
 
         Args:
@@ -31,117 +55,118 @@ class GestureEngine:
             return {
                 "gesture": "UNKNOWN",
                 "confidence": 0.0,
-                "thumb": False, "index": False, "middle": False, 
-                "ring": False, "pinky": False
+                "thumb": False, "index": False, "middle": False,
+                "ring": False, "pinky": False,
             }
 
-        # Convert landmarks list to a dictionary for faster lookup by ID
-        lm_dict = {lm['id']: lm for lm in landmarks}
-        
+        lm_dict = {lm["id"]: lm for lm in landmarks}
+
         # Translate landmarks so wrist (0) is at (0, 0, 0)
-        # This makes the classification translation and scale invariant
-        wrist = lm_dict.get(0, {'x': 0, 'y': 0, 'z': 0})
-        wx, wy, wz = wrist['x'], wrist['y'], wrist['z']
-        
-        coords = {}
-        for lm_id, lm in lm_dict.items():
-            coords[lm_id] = {
-                'x': lm['x'] - wx,
-                'y': lm['y'] - wy,
-                'z': lm['z'] - wz
+        wrist = lm_dict.get(0, {"x": 0.0, "y": 0.0, "z": 0.0})
+        wx, wy, wz = wrist["x"], wrist["y"], wrist["z"]
+
+        coords = {
+            lm_id: {
+                "x": lm["x"] - wx,
+                "y": lm["y"] - wy,
+                "z": lm["z"] - wz,
             }
+            for lm_id, lm in lm_dict.items()
+        }
 
-        def get_dist(id1, id2):
-            return ((coords[id1]['x'] - coords[id2]['x'])**2 + 
-                    (coords[id1]['y'] - coords[id2]['y'])**2 + 
-                    (coords[id1]['z'] - coords[id2]['z'])**2)**0.5
+        def get_dist(id1: int, id2: int) -> float:
+            c1, c2 = coords[id1], coords[id2]
+            return ((c1["x"] - c2["x"]) ** 2 + (c1["y"] - c2["y"]) ** 2 + (c1["z"] - c2["z"]) ** 2) ** 0.5
 
-        # Check finger extensions
-        # A finger is considered extended if the TIP is significantly farther from MCP than PIP.
-        # Index: Tip 8, PIP 6, MCP 5
-        # Middle: Tip 12, PIP 10, MCP 9
-        # Ring: Tip 16, PIP 14, MCP 13
-        # Pinky: Tip 20, PIP 18, MCP 17
-        index_up = get_dist(8, 5) > get_dist(6, 5) * 1.25
-        middle_up = get_dist(12, 9) > get_dist(10, 9) * 1.25
-        ring_up = get_dist(16, 13) > get_dist(14, 13) * 1.25
-        pinky_up = get_dist(20, 17) > get_dist(18, 17) * 1.25
-        
-        # Thumb: Tip 4, IP 3, MCP 2.
-        # Must be extended away from MCP 2 and Index MCP 5.
-        thumb_up = get_dist(4, 2) > get_dist(3, 2) * 1.15 and get_dist(4, 5) > 0.065
+        # Palm size reference: distance from wrist (0) to middle MCP (9).
+        # Normalizing distance thresholds by palm_size makes detection distance-invariant.
+        palm_size = get_dist(0, 9)
+        if palm_size < 1e-4:
+            palm_size = 0.1  # safe fallback for degenerate synthetic data
 
-        # Semi-bent states for Tiger Seal (claw)
-        index_semi = get_dist(8, 5) > get_dist(6, 5) * 0.95 and get_dist(8, 5) < get_dist(6, 5) * 1.25
-        middle_semi = get_dist(12, 9) > get_dist(10, 9) * 0.95 and get_dist(12, 9) < get_dist(10, 9) * 1.25
-        ring_semi = get_dist(16, 13) > get_dist(14, 13) * 0.95 and get_dist(16, 13) < get_dist(14, 13) * 1.25
-        pinky_semi = get_dist(20, 17) > get_dist(18, 17) * 0.95 and get_dist(20, 17) < get_dist(18, 17) * 1.25
-        thumb_semi = get_dist(4, 2) > get_dist(3, 2) * 0.95 and get_dist(4, 2) < get_dist(3, 2) * 1.15
+        # Finger extension ratios (already scale-invariant)
+        idx_ratio = get_dist(8, 5) / max(get_dist(6, 5), 1e-5)
+        mid_ratio = get_dist(12, 9) / max(get_dist(10, 9), 1e-5)
+        rng_ratio = get_dist(16, 13) / max(get_dist(14, 13), 1e-5)
+        pnk_ratio = get_dist(20, 17) / max(get_dist(18, 17), 1e-5)
+        thb_ratio = get_dist(4, 2) / max(get_dist(3, 2), 1e-5)
 
-        # Distance checks for specific mudras
-        index_middle_dist = get_dist(8, 12)
-        thumb_index_dist = get_dist(4, 8)
+        index_up = idx_ratio > 1.25
+        middle_up = mid_ratio > 1.25
+        ring_up = rng_ratio > 1.25
+        pinky_up = pnk_ratio > 1.25
+
+        # Thumb extended: tip far from MCP 2 AND separated from Index MCP 5 (palm-normalized)
+        thumb_up = thb_ratio > 1.15 and (get_dist(4, 5) / palm_size) > 0.62
+
+        # Semi-bent claw states for TIGER_SEAL
+        index_semi = 0.92 <= idx_ratio <= 1.25
+        middle_semi = 0.92 <= mid_ratio <= 1.25
+        ring_semi = 0.92 <= rng_ratio <= 1.25
+        pinky_semi = 0.92 <= pnk_ratio <= 1.25
+
+        # Palm-normalized pairwise distances
+        index_middle_norm = get_dist(8, 12) / palm_size
+        thumb_index_norm = get_dist(4, 8) / palm_size
+        thumb_dy_norm = (coords[4]["y"] - coords[2]["y"]) / palm_size
 
         gesture = "UNKNOWN"
         confidence = 0.5
 
-        # Gesture definitions:
-        
-        # 1. PINCH (Thumb tip and index tip are very close, other fingers usually not fully folded)
-        if thumb_index_dist < 0.04:
+        # 1. PINCH: Thumb tip and index tip very close
+        if thumb_index_norm < 0.35:
             gesture = "PINCH"
             confidence = 0.95
-            
-        # 2. OPEN_PALM (All 5 extended)
+
+        # 2. OPEN_PALM: All 5 fingers extended
         elif index_up and middle_up and ring_up and pinky_up and thumb_up:
             gesture = "OPEN_PALM"
             confidence = 0.95
-            
-        # 3. FIST (All fingers folded)
-        elif not index_up and not middle_up and not ring_up and not pinky_up:
-            # Let's verify it's not a pinch
-            gesture = "FIST"
-            confidence = 0.95
 
-        # 4. SWORD_SIGN (Index and Middle extended and pressed together, Ring/Pinky folded)
-        elif index_up and middle_up and not ring_up and not pinky_up and index_middle_dist < 0.045:
+        # 3. SWORD_SIGN: Index & Middle extended and pressed together, Ring/Pinky folded
+        elif index_up and middle_up and not ring_up and not pinky_up and index_middle_norm < 0.42:
             gesture = "SWORD_SIGN"
             confidence = 0.95
 
-        # 5. PEACE_SIGN (Index and Middle extended and spread apart, Thumb extended, Ring/Pinky folded)
-        elif index_up and middle_up and not ring_up and not pinky_up and thumb_up and index_middle_dist >= 0.045:
+        # 4. PEACE_SIGN: Index & Middle extended and spread, Thumb extended, Ring/Pinky folded
+        elif index_up and middle_up and not ring_up and not pinky_up and thumb_up and index_middle_norm >= 0.42:
             gesture = "PEACE_SIGN"
             confidence = 0.90
 
-        # 6. VICTORY (Index and Middle extended and spread, Thumb folded, Ring/Pinky folded)
-        elif index_up and middle_up and not ring_up and not pinky_up and not thumb_up and index_middle_dist >= 0.045:
+        # 5. VICTORY: Index & Middle extended and spread, Thumb folded, Ring/Pinky folded
+        elif index_up and middle_up and not ring_up and not pinky_up and not thumb_up and index_middle_norm >= 0.42:
             gesture = "VICTORY"
             confidence = 0.90
 
-        # 7. LOTUS_SEAL (Thumb, Index, Pinky extended, Middle and Ring folded)
+        # 6. LOTUS_SEAL: Thumb, Index, Pinky extended; Middle & Ring folded
         elif thumb_up and index_up and pinky_up and not middle_up and not ring_up:
             gesture = "LOTUS_SEAL"
             confidence = 0.95
 
-        # 8. POINTING (Only Index extended)
+        # 7. POINTING: Only Index extended
         elif index_up and not middle_up and not ring_up and not pinky_up:
             gesture = "POINTING"
             confidence = 0.95
 
-        # 9. THUMB_UP (Thumb extended and pointing upwards, other fingers folded)
-        elif thumb_up and not index_up and not middle_up and not ring_up and not pinky_up and coords[4]['y'] < coords[2]['y'] - 0.02:
+        # 8. THUMB_UP: Thumb extended upward, other 4 fingers folded (checked BEFORE FIST!)
+        elif thumb_up and not index_up and not middle_up and not ring_up and not pinky_up and thumb_dy_norm < -0.18:
             gesture = "THUMB_UP"
             confidence = 0.90
 
-        # 10. THUMB_DOWN (Thumb extended and pointing downwards, other fingers folded)
-        elif thumb_up and not index_up and not middle_up and not ring_up and not pinky_up and coords[4]['y'] > coords[2]['y'] + 0.02:
+        # 9. THUMB_DOWN: Thumb extended downward, other 4 fingers folded (checked BEFORE FIST!)
+        elif thumb_up and not index_up and not middle_up and not ring_up and not pinky_up and thumb_dy_norm > 0.18:
             gesture = "THUMB_DOWN"
             confidence = 0.90
 
-        # 11. TIGER_SEAL (All 5 semi-bent in claw shape)
+        # 10. TIGER_SEAL: All 4 fingers semi-bent in a claw shape (checked BEFORE FIST!)
         elif index_semi and middle_semi and ring_semi and pinky_semi:
             gesture = "TIGER_SEAL"
             confidence = 0.85
+
+        # 11. FIST: All 4 fingers folded (and not thumb_up/down or tiger_seal)
+        elif not index_up and not middle_up and not ring_up and not pinky_up:
+            gesture = "FIST"
+            confidence = 0.95
 
         return {
             "gesture": gesture,
@@ -150,33 +175,5 @@ class GestureEngine:
             "index": bool(index_up),
             "middle": bool(middle_up),
             "ring": bool(ring_up),
-            "pinky": bool(pinky_up)
+            "pinky": bool(pinky_up),
         }
-
-if __name__ == "__main__":
-    engine = GestureEngine()
-    # Mock data for OPEN_PALM
-    mock_landmarks = [
-        {"id": 0, "x": 0.0, "y": 0.5, "z": 0.0}, # wrist
-        {"id": 2, "x": -0.05, "y": 0.4, "z": 0.0},
-        {"id": 3, "x": -0.08, "y": 0.35, "z": 0.0},
-        {"id": 4, "x": -0.11, "y": 0.32, "z": 0.0}, # Thumb Tip (far left)
-        {"id": 5, "x": -0.03, "y": 0.3, "z": 0.0},
-        {"id": 6, "x": -0.03, "y": 0.22, "z": 0.0},
-        {"id": 8, "x": -0.03, "y": 0.1, "z": 0.0},  # Index Tip (straight up)
-        {"id": 9, "x": 0.0, "y": 0.3, "z": 0.0},
-        {"id": 10, "x": 0.0, "y": 0.2, "z": 0.0},
-        {"id": 12, "x": 0.0, "y": 0.08, "z": 0.0},  # Middle Tip (straight up)
-        {"id": 13, "x": 0.03, "y": 0.3, "z": 0.0},
-        {"id": 14, "x": 0.03, "y": 0.22, "z": 0.0},
-        {"id": 16, "x": 0.03, "y": 0.1, "z": 0.0},  # Ring Tip (straight up)
-        {"id": 17, "x": 0.06, "y": 0.32, "z": 0.0},
-        {"id": 18, "x": 0.06, "y": 0.25, "z": 0.0},
-        {"id": 20, "x": 0.06, "y": 0.12, "z": 0.0}  # Pinky Tip (straight up)
-    ]
-    # Pad the list to 21 landmarks
-    for i in range(21):
-        if i not in [lm["id"] for lm in mock_landmarks]:
-            mock_landmarks.append({"id": i, "x": 0.0, "y": 0.5, "z": 0.0})
-            
-    print(engine.analyze(mock_landmarks))

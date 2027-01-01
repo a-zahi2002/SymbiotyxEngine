@@ -3,39 +3,19 @@ websocket_server.py
 -------------------
 FastAPI WebSocket server for SymbiotixEngine.
 
-Sends real-time gesture commands to Unity (AetherUI) over WebSocket.
-Runs on localhost:8000 with a /ws endpoint that any number of Unity
-clients can connect to simultaneously.
-
-Architecture (Windows-safe):
-  - The FastAPI server runs the WebSocket and HTTP endpoints.
-  - When the first Unity client connects, a SEPARATE PROCESS is spawned
-    to run the camera/inference loop. This is required on Windows because
-    OpenCV imshow() windows MUST run on the main thread of a process —
-    they cannot run inside a threading.Thread spawned inside an asyncio app.
-  - The subprocess communicates back to this server via a named pipe / stdin
-    or via HTTP POST to /send_command endpoint.
-
-Usage:
-    # From the project root (SymbiotixEngine/):
-    python -m backend.server.websocket_server
-
-Dependencies:
-    pip install fastapi uvicorn
-
-Compatible with Python 3.10+
+Runs on localhost:8000 with /ws for Unity (AetherUI) clients, plus /status and /send_command.
+Supports zero-IPC in-process execution when started in a background thread from start.py
+via `start_server_in_background()` + `broadcast_sync(payload)` (<1ms latency).
 """
 
 import asyncio
 import json
-import time
-import threading
-import subprocess
-import sys
 import os
+import sys
+import threading
+import time
 from contextlib import asynccontextmanager
 
-# Reconfigure stdout/stderr to UTF-8 on Windows to prevent UnicodeEncodeError in new consoles
 if sys.platform == "win32":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -50,11 +30,8 @@ PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from backend.capture.sequence_buffer import SequenceBuffer
+import backend.config as config
 
-# ─────────────────────────────────────────────────────────────
-#  Connection Manager
-# ─────────────────────────────────────────────────────────────
 
 class ConnectionManager:
     def __init__(self) -> None:
@@ -64,22 +41,23 @@ class ConnectionManager:
         await websocket.accept()
         self.active_connections.append(websocket)
         client = websocket.client
-        print(f"[WS] Client connected: {client.host}:{client.port}  "
-              f"(total: {len(self.active_connections)})")
+        host = client.host if client else "unknown"
+        port = client.port if client else 0
+        print(f"[WS] Client connected: {host}:{port} (total: {len(self.active_connections)})")
 
     def disconnect(self, websocket: WebSocket) -> None:
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
         client = websocket.client
-        print(f"[WS] Client disconnected: {client.host}:{client.port}  "
-              f"(total: {len(self.active_connections)})")
-
-    async def send_to(self, websocket: WebSocket, data: dict) -> None:
-        await websocket.send_json(data)
+        host = client.host if client else "unknown"
+        port = client.port if client else 0
+        print(f"[WS] Client disconnected: {host}:{port} (total: {len(self.active_connections)})")
 
     async def broadcast(self, data: dict) -> None:
+        if not self.active_connections:
+            return
         stale: list[WebSocket] = []
-        for connection in self.active_connections:
+        for connection in list(self.active_connections):
             try:
                 await connection.send_json(data)
             except Exception:
@@ -93,176 +71,60 @@ class ConnectionManager:
         return len(self.active_connections)
 
 
-# Global manager instance
 manager = ConnectionManager()
-
-# Global state for subprocess
-inference_proc: subprocess.Popen | None = None
-inference_lock = threading.Lock()
-app_loop = None  # asyncio event loop reference
-
-# ─────────────────────────────────────────────────────────────
-#  Real Inference Model Integration
-# ─────────────────────────────────────────────────────────────
-
-# Set to False to disable camera and use a random fallback for testing
-ENABLE_INFERENCE_LOOP: bool = True
+app_loop: asyncio.AbstractEventLoop | None = None
+_server_ready = threading.Event()
+_uvicorn_server = None
 
 
-async def send_gesture_command(command: str, intensity: float) -> None:
-    """Broadcasts a recognized gesture and its computed intensity to Unity."""
-    payload = {
-        "command": command,
-        "intensity": round(intensity, 4)
-    }
-    await manager.broadcast(payload)
-    print(f"[INFERENCE] Broadcast -> {json.dumps(payload)} ({manager.client_count} clients)")
-
-
-def run_fallback_loop(loop):
-    """Fallback: sends random fake gestures to Unity when camera is unavailable."""
-    import random
-    import traceback
-
-    print("[INFO] Running in fallback test mode (no camera/inference available)...")
-    gestures = ["zoom_in", "zoom_out", "swipe_left", "swipe_right", "rotate_cw", "rotate_ccw"]
-
-    try:
-        while True:
-            time.sleep(3.0)
-            if manager.client_count > 0:
-                gesture = random.choice(gestures)
-                intensity = random.uniform(0.8, 2.5)
-                print(f"[FALLBACK] Sending fake gesture: {gesture} ({intensity:.2f})")
-                asyncio.run_coroutine_threadsafe(
-                    send_gesture_command(gesture, intensity),
-                    loop
-                )
-    except Exception as e:
-        print(f"[ERROR] Fallback loop crashed: {e}")
-        traceback.print_exc()
-
-
-def launch_inference_subprocess():
+def broadcast_sync(payload: dict) -> bool:
     """
-    Launches the camera/inference loop as a SEPARATE PROCESS.
-
-    The subprocess runs inference_runner.py which:
-      - Opens the webcam (main thread of subprocess → OpenCV works on Windows)
-      - Runs MediaPipe hand tracking
-      - POSTs gesture commands to this server via /send_command
+    Zero-IPC thread-safe broadcast from the main-thread CV loop to all Unity WebSocket clients.
+    Returns True if scheduled, False if no clients or loop not ready.
     """
-    global inference_proc
-
-    runner_path = os.path.join(SCRIPT_DIR, "inference_runner.py")
-
-    if not os.path.exists(runner_path):
-        print(f"[WARN] inference_runner.py not found at {runner_path}. "
-              "Starting fallback thread instead.")
+    if app_loop is None or not app_loop.is_running():
         return False
-
-    try:
-        python_exe = sys.executable
-        inference_proc = subprocess.Popen(
-            [python_exe, runner_path],
-            cwd=PROJECT_ROOT,
-            stdout=None,  # Let subprocess print to same terminal
-            stderr=None,
-            creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0
-        )
-        print(f"[INFO] Inference subprocess launched (PID: {inference_proc.pid})")
-        return True
-    except Exception as e:
-        print(f"[ERROR] Failed to launch inference subprocess: {e}")
+    if manager.client_count == 0:
         return False
+    asyncio.run_coroutine_threadsafe(manager.broadcast(payload), app_loop)
+    return True
 
-
-def start_inference(loop):
-    """Thread-safe: launch subprocess or fallback thread."""
-    global inference_proc
-
-    with inference_lock:
-        # Don't start again if already running
-        if inference_proc is not None and inference_proc.poll() is None:
-            return  # subprocess still alive
-
-        if ENABLE_INFERENCE_LOOP:
-            success = launch_inference_subprocess()
-            if not success:
-                # Fallback: run fake gestures in a background thread
-                t = threading.Thread(target=run_fallback_loop, args=(loop,), daemon=True)
-                t.start()
-        else:
-            print("[INFO] Inference disabled. Starting fallback loop.")
-            t = threading.Thread(target=run_fallback_loop, args=(loop,), daemon=True)
-            t.start()
-
-
-# ─────────────────────────────────────────────────────────────
-#  FastAPI Application
-# ─────────────────────────────────────────────────────────────
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global app_loop
     app_loop = asyncio.get_running_loop()
-
-    print("=" * 50)
-    print("  SymbiotixEngine WebSocket Server")
-    print("  Listening on  ws://localhost:8000/ws")
-    print("  Inference commands come via /send_command")
-    print("=" * 50)
+    _server_ready.set()
+    print("=" * 55)
+    print("  SymbiotixEngine WebSocket Server Ready")
+    print(f"  WebSocket : ws://localhost:{config.WS_PORT}/ws")
+    print(f"  Status    : http://localhost:{config.WS_PORT}/status")
+    print("=" * 55)
     yield
     print("[WS] Server shutting down...")
-    if inference_proc is not None and inference_proc.poll() is None:
-        print("[WS] Terminating inference subprocess...")
-        inference_proc.terminate()
-        try:
-            inference_proc.wait(timeout=3.0)
-        except subprocess.TimeoutExpired:
-            inference_proc.kill()
-    print("[WS] Shutdown complete.")
+    _server_ready.clear()
 
 
 app = FastAPI(
     title="SymbiotixEngine WebSocket Server",
-    version="0.2.0",
+    version="1.0.0",
     lifespan=lifespan,
 )
 
 
-# ─────────────────────────────────────────────────────────────
-#  WebSocket Endpoint  —  /ws
-#  Unity's CommandReceiver connects here.
-# ─────────────────────────────────────────────────────────────
-
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    """
-    Main WebSocket endpoint for Unity clients.
-    """
     await manager.connect(websocket)
-
-    # Spawn inference process when first client connects
-    if ENABLE_INFERENCE_LOOP and app_loop is not None:
-        loop = app_loop
-        t = threading.Thread(target=start_inference, args=(loop,), daemon=True)
-        t.start()
-
     try:
         while True:
             data = await websocket.receive_text()
-            print(f"[WS] Received from Unity: {data}")
+            print(f"[WS] Received from client: {data}")
     except WebSocketDisconnect:
         manager.disconnect(websocket)
     except Exception as e:
         print(f"[WS] Unexpected error: {e}")
         manager.disconnect(websocket)
 
-
-# ─────────────────────────────────────────────────────────────
-#  REST Endpoints
-# ─────────────────────────────────────────────────────────────
 
 @app.post("/send_command")
 async def send_command(
@@ -272,18 +134,16 @@ async def send_command(
     dynamic_gesture: str = "none",
     rune: str = "NONE",
     spell: str = "NONE",
+    active_spell: str = "NONE",
     state: str = "IDLE",
+    qi_level: float = 0.0,
     velocity: float = 0.0,
     confidence: float = 0.0,
     hand_x: float = 0.5,
     hand_y: float = 0.5,
     hand_z: float = 0.0,
-    has_hand: bool = False
+    has_hand: bool = False,
 ):
-    """
-    HTTP POST endpoint to broadcast a gesture command to all Unity clients.
-    The inference subprocess posts here to avoid threading issues with OpenCV.
-    """
     payload = {
         "command": command,
         "intensity": round(intensity, 4),
@@ -291,49 +151,67 @@ async def send_command(
         "dynamic_gesture": dynamic_gesture,
         "rune": rune,
         "spell": spell,
+        "active_spell": active_spell,
         "state": state,
+        "qi_level": round(qi_level, 2),
         "velocity": round(velocity, 4),
         "confidence": round(confidence, 4),
         "hand_x": round(hand_x, 4),
         "hand_y": round(hand_y, 4),
         "hand_z": round(hand_z, 4),
-        "has_hand": has_hand
+        "has_hand": has_hand,
     }
     await manager.broadcast(payload)
-    return JSONResponse(content={
-        "status": "sent",
-        "clients": manager.client_count,
-        "payload": payload
-    })
+    return JSONResponse(content={"status": "sent", "clients": manager.client_count, "payload": payload})
 
 
 @app.get("/status")
 async def server_status():
-    """Quick health-check endpoint."""
-    proc_alive = (inference_proc is not None and inference_proc.poll() is None)
     return {
         "status": "running",
         "connected_clients": manager.client_count,
-        "inference_loop_enabled": ENABLE_INFERENCE_LOOP,
-        "inference_subprocess_alive": proc_alive,
-        "server_time": time.strftime("%Y-%m-%d %H:%M:%S")
+        "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
 
-# ─────────────────────────────────────────────────────────────
-#  Entry Point
-# ─────────────────────────────────────────────────────────────
+def start_server_in_background(host: str = config.WS_HOST, port: int = config.WS_PORT) -> threading.Thread:
+    """
+    Start Uvicorn in a daemon thread so OpenCV can run on the main thread (Windows-safe)
+    with zero-IPC direct in-process broadcasting.
+    """
+    import uvicorn
+
+    global _uvicorn_server
+    uv_config = uvicorn.Config(
+        app=app,
+        host=host,
+        port=port,
+        log_level="warning",
+        access_log=False,
+    )
+    server = uvicorn.Server(uv_config)
+    # Disable signal handlers in background thread (main thread handles Ctrl+C)
+    server.install_signal_handlers = lambda: None
+    _uvicorn_server = server
+
+    thread = threading.Thread(target=server.run, name="UvicornServerThread", daemon=True)
+    thread.start()
+    _server_ready.wait(timeout=5.0)
+    return thread
+
+
+def stop_background_server() -> None:
+    if _uvicorn_server is not None:
+        _uvicorn_server.should_exit = True
+
 
 if __name__ == "__main__":
     import uvicorn
 
-    print("\n[INFO] Starting SymbiotixEngine WebSocket Server...")
-    print("[INFO] Unity CommandReceiver should connect to ws://localhost:8000/ws\n")
-
     uvicorn.run(
         "backend.server.websocket_server:app",
-        host="0.0.0.0",
-        port=8000,
+        host=config.WS_HOST,
+        port=config.WS_PORT,
         reload=False,
         log_level="info",
     )
